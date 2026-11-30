@@ -4,14 +4,19 @@ import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.lang.module.ModuleFinder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Base64;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -19,6 +24,7 @@ final class LiveJavaProcesses {
     private static final boolean WINDOWS = File.separatorChar == '\\';
     private static final Path CURRENT_JAVA_HOME = Path.of(System.getProperty("java.home"));
     private static final Set<String> LAUNCHERS = Set.of("java", "javaw", "java.exe", "javaw.exe");
+    private static final Pattern BRASFOOT_JAR = Pattern.compile(".*brasfoot.*|realbf[0-9].*|bf[0-9].*");
 
     private LiveJavaProcesses() {}
 
@@ -32,21 +38,72 @@ final class LiveJavaProcesses {
 
     static List<JavaProcess> list() {
         long editor = ProcessHandle.current().pid();
+        Map<Long, String> windowsApplications = WINDOWS ? windowsApplications() : Map.of();
         try (var processes = ProcessHandle.allProcesses()) {
             return processes.filter(process -> process.pid() != editor)
-                    .map(LiveJavaProcesses::describe)
+                    .map(process -> describe(process, windowsApplications))
                     .flatMap(Optional::stream)
-                    .sorted(Comparator.comparing((JavaProcess p) -> !p.application().toLowerCase(Locale.ROOT).contains("brasfoot"))
+                    .filter(process -> !applicationName(process).startsWith("brasfoot-save-editor"))
+                    .sorted(Comparator.comparing((JavaProcess process) -> !BRASFOOT_JAR.matcher(applicationName(process)).matches())
                             .thenComparingLong(JavaProcess::pid))
                     .toList();
         }
     }
 
-    private static Optional<JavaProcess> describe(ProcessHandle process) {
+    private static String applicationName(JavaProcess process) {
+        return process.application().toLowerCase(Locale.ROOT);
+    }
+
+    private static Optional<JavaProcess> describe(ProcessHandle process, Map<Long, String> windowsApplications) {
         ProcessHandle.Info info = process.info();
         return info.command().map(Path::of)
                 .filter(path -> LAUNCHERS.contains(path.getFileName().toString().toLowerCase(Locale.ROOT)))
-                .map(path -> new JavaProcess(process.pid(), path, application(info.arguments().orElseGet(() -> new String[0]))));
+                .map(path -> new JavaProcess(process.pid(), path,
+                        info.arguments().map(LiveJavaProcesses::application).filter(name -> !name.isEmpty())
+                                .orElseGet(() -> windowsApplications.getOrDefault(process.pid(), ""))));
+    }
+
+    private static Map<Long, String> windowsApplications() {
+        // ProcessHandle.Info.arguments() is unavailable on Windows. Ask CIM for the JAR used by each Java process.
+        String systemRoot = System.getenv("SystemRoot");
+        if (systemRoot == null) return Map.of();
+        Path powershell = Path.of(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+        String script = """
+                [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+                Get-CimInstance Win32_Process -Filter "Name = 'java.exe' OR Name = 'javaw.exe'" | ForEach-Object {
+                    if ($_.CommandLine -match '(?:^|\\s)-jar\\s+(?:"([^"]+)"|([^\\s"]+))') {
+                        $jar = $Matches[1] + $Matches[2]
+                        "{0} {1}" -f $_.ProcessId, [IO.Path]::GetFileName($jar)
+                    }
+                }
+                """;
+        Process lookup = null;
+        try {
+            String command = Base64.getEncoder().encodeToString(script.getBytes(StandardCharsets.UTF_16LE));
+            lookup = new ProcessBuilder(powershell.toString(), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+                    "-EncodedCommand", command)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start();
+            if (!lookup.waitFor(5, TimeUnit.SECONDS) || lookup.exitValue() != 0) return Map.of();
+            Map<Long, String> names = new HashMap<>();
+            try (var output = lookup.inputReader(StandardCharsets.UTF_8)) {
+                String line;
+                while ((line = output.readLine()) != null) {
+                    int separator = line.indexOf(' ');
+                    if (separator > 0) {
+                        names.put(Long.parseLong(line.substring(0, separator)), line.substring(separator + 1));
+                    }
+                }
+            }
+            return names;
+        } catch (IOException | NumberFormatException ignored) {
+            return Map.of();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return Map.of();
+        } finally {
+            if (lookup != null && lookup.isAlive()) lookup.destroyForcibly();
+        }
     }
 
     private static String application(String[] arguments) {
@@ -59,12 +116,15 @@ final class LiveJavaProcesses {
     static Optional<Path> findJdk(JavaProcess process) {
         int targetMachine = WINDOWS ? peMachine(process.executable()) : 0;
         if (WINDOWS && targetMachine == 0) return Optional.empty();
-        var bundled = Stream.of(CURRENT_JAVA_HOME, CURRENT_JAVA_HOME.resolveSibling("attach-jdk-x86"))
-                .filter(home -> isCompatible(home, targetMachine)).findFirst();
-        if (bundled.isPresent()) return bundled;
-
         Set<Path> candidates = new LinkedHashSet<>();
         addHomes(candidates, process.executable().getParent());
+        candidates.add(CURRENT_JAVA_HOME);
+        candidates.add(CURRENT_JAVA_HOME.resolveSibling("attach-jdk-x86"));
+        var nearby = candidates.stream()
+                .filter(home -> isCompatible(home, targetMachine)).findFirst();
+        if (nearby.isPresent()) return nearby;
+
+        candidates.clear();
         String jdkHome = System.getenv("JDK_HOME");
         String javaHome = System.getenv("JAVA_HOME");
         if (jdkHome != null && !jdkHome.isBlank()) candidates.add(Path.of(jdkHome));

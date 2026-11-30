@@ -150,7 +150,10 @@ public final class LiveEditorAgent {
             if ("c.a".equals(type.getName())) holder = type;
             if ("best.f".equals(type.getName())) careerClassLoaded = true;
         }
-        if (holder == null) throw new IllegalStateException("Estrutura do Brasfoot não reconhecida nesta JVM.");
+        if (holder == null) {
+            throw new IllegalStateException("O processo selecionado não contém as classes do Brasfoot. "
+                    + "Atualize a lista e selecione o processo do jogo.");
+        }
         if (!careerClassLoaded) throw new IllegalStateException("Abra uma carreira no Brasfoot.");
         return holder;
     }
