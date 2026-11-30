@@ -1,5 +1,6 @@
 package br.com.saveeditor.brasfoot.application.services;
 
+import br.com.saveeditor.brasfoot.application.shared.LivePlayerChange;
 import br.com.saveeditor.brasfoot.application.shared.SaveEdit;
 import br.com.saveeditor.brasfoot.domain.NavegacaoState;
 import br.com.saveeditor.brasfoot.domain.SaveContext;
@@ -33,6 +34,64 @@ class SessionServiceTest {
         source = Files.writeString(directory.resolve("season.s22"), "old");
         metadata = Files.writeString(directory.resolve("season.info"), "details");
         id = UUID.fromString(service.open(source));
+    }
+
+    @Test
+    void opensGameBackupAsAnIndependentSave() throws IOException {
+        Path backup = Files.writeString(directory.resolve("season.sbck"), "previous");
+        assertEquals(backup, service.findGameBackup(source).orElseThrow());
+
+        UUID recoveredId = UUID.fromString(service.openBackupCopy(backup));
+        Path recovered = service.currentSavePath(recoveredId);
+        assertTrue(recovered.getFileName().toString().matches("season-recuperado-[0-9a-f]+\\.s22"));
+        assertEquals("previous", Files.readString(recovered));
+        assertFalse(Files.exists(AtomicSaveFiles.metadataPath(recovered)));
+
+        service.saveOverCurrent(recoveredId.toString());
+        assertEquals("old", Files.readString(source));
+        assertEquals("previous", Files.readString(backup));
+        assertEquals("details", Files.readString(metadata));
+        assertNoTemporaryFiles();
+    }
+
+    @Test
+    void reusesTheCurrentHistoryPayloadAfterEditsAndUndo() {
+        edit("changed");
+        whenEncoding = () -> { throw new AssertionError("Live transfer re-encoded the save"); };
+        assertEquals("changed", new String(service.livePayload(id), StandardCharsets.UTF_8));
+        assertTrue(service.undo(id));
+        assertEquals("old", new String(service.livePayload(id), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void onlyUsesTheDirectRouteForCompletePlayerChangesAndReversesUndo() {
+        var target = new LivePlayerChange.Target(21, 0, "Jogador");
+        var first = new LivePlayerChange(target, LivePlayerChange.Attribute.OVERALL, 72, 200);
+        var second = new LivePlayerChange(target, LivePlayerChange.Attribute.OVERALL, 200, Integer.MAX_VALUE);
+        var playerEdit = new SaveEdit.Step(new SaveEdit("Força", List.of(), List.of(first, second)), true);
+        var teamEdit = new SaveEdit.Step(new SaveEdit("Time", List.of()), false);
+
+        var direct = new SaveEdit.Preview(source, List.of(playerEdit));
+        assertEquals(List.of(second.reversed(), first.reversed()), direct.livePlayerChanges().orElseThrow());
+        assertTrue(new SaveEdit.Preview(source, List.of(playerEdit, teamEdit)).livePlayerChanges().isEmpty());
+    }
+
+    @Test
+    void replacesTheLiveOriginalWithABackupAndKeepsTheWorkingCopySeparate() throws IOException {
+        Path original = Files.writeString(directory.resolve("carreira.s22"), "original");
+        Files.writeString(directory.resolve("carreira.info"), "metadata");
+        byte[] edited = "live edit".getBytes(StandardCharsets.UTF_8);
+
+        service.saveLiveOriginal(id, original, edited);
+
+        assertEquals("live edit", Files.readString(original));
+        assertEquals("old", Files.readString(source));
+        try (var files = Files.list(directory.resolve("backups"))) {
+            Path backup = files.filter(file -> file.toString().endsWith(".s22")).findFirst().orElseThrow();
+            assertEquals("original", Files.readString(backup));
+            assertEquals("metadata", Files.readString(AtomicSaveFiles.metadataPath(backup)));
+        }
+        assertNoTemporaryFiles();
     }
 
     @Test

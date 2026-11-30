@@ -5,26 +5,26 @@ import javax.swing.table.AbstractTableModel;
 import javax.swing.table.TableRowSorter;
 import java.awt.Point;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
-import java.util.function.ToIntFunction;
 
-final class RecordTable<R> extends JTable {
+class RecordTable<R> extends JTable {
     private final Model model;
     private final TableRowSorter<Model> sorter;
     private final JScrollPane scroll;
-    private final ToIntFunction<R> id;
+    private final Function<R, ?> id;
     private final boolean selectFirst;
     private Consumer<R> selectionListener = row -> {};
-    private Integer lastSelectedId;
+    private Object lastSelectedId;
     private boolean updating;
 
-    RecordTable(ToIntFunction<R> id, Function<R, Object[]> cells, String... columns) {
+    RecordTable(Function<R, ?> id, Function<R, Object[]> cells, String... columns) {
         this(true, id, cells, columns);
     }
 
-    RecordTable(boolean selectFirst, ToIntFunction<R> id, Function<R, Object[]> cells, String... columns) {
+    RecordTable(boolean selectFirst, Function<R, ?> id, Function<R, Object[]> cells, String... columns) {
         this.selectFirst = selectFirst;
         this.id = id;
         model = new Model(cells, columns);
@@ -47,7 +47,9 @@ final class RecordTable<R> extends JTable {
         return viewIndex < 0 ? null : model.rows.get(convertRowIndexToModel(viewIndex)).record();
     }
 
-    void revealRecord(int recordId) {
+    R selectedRecord() { return recordAt(getSelectedRow()); }
+
+    void revealRecord(Object recordId) {
         int viewIndex = findVisibleSelection(recordId);
         if (viewIndex < 0) return;
         setRowSelectionInterval(viewIndex, viewIndex);
@@ -90,9 +92,9 @@ final class RecordTable<R> extends JTable {
         notifySelection();
     }
 
-    private int findVisibleSelection(int recordId) {
+    private int findVisibleSelection(Object recordId) {
         for (int index = 0; index < model.rows.size(); index++) {
-            if (id.applyAsInt(model.rows.get(index).record()) == recordId) {
+            if (Objects.equals(id.apply(model.rows.get(index).record()), recordId)) {
                 return convertRowIndexToView(index);
             }
         }
@@ -101,7 +103,7 @@ final class RecordTable<R> extends JTable {
 
     private void notifySelection() {
         R row = recordAt(getSelectedRow());
-        if (row != null) lastSelectedId = id.applyAsInt(row);
+        if (row != null) lastSelectedId = id.apply(row);
         selectionListener.accept(row);
     }
 

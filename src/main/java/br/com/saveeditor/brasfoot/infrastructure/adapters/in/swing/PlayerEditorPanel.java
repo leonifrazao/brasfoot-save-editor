@@ -11,6 +11,7 @@ import java.text.ParseException;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.Date;
+import java.util.function.Consumer;
 
 final class PlayerEditorPanel extends RecordEditor<PlayerEditorPanel.Key, PlayerRow> {
     record Key(int teamId, int draftKey) {}
@@ -52,6 +53,10 @@ final class PlayerEditorPanel extends RecordEditor<PlayerEditorPanel.Key, Player
     private final JSpinner injuredUntil;
 
     PlayerEditorPanel(BrasfootPresenter presenter) {
+        this(presenter, null);
+    }
+
+    PlayerEditorPanel(BrasfootPresenter presenter, Consumer<Boolean> setFrozen) {
         super("Selecione um jogador no elenco.");
         this.presenter = presenter;
         JPanel identity = group("Identificação");
@@ -66,7 +71,17 @@ final class PlayerEditorPanel extends RecordEditor<PlayerEditorPanel.Key, Player
         position.setRenderer(SwingMainWindow.enumRenderer(PlayerPosition::getDisplayName));
         side = field(profile, "Lado", new JComboBox<>(PlayerSide.values()));
         side.setRenderer(SwingMainWindow.enumRenderer(PlayerSide::getDisplayName));
-        overall = field(profile, "Força", new NumericSpinner("Força", Player.MIN_OVERALL, Player.MIN_OVERALL, Player.MAX_ATTRIBUTE));
+        overall = field(profile, "Força", new NumericSpinner("Força", Player.MIN_OVERALL, Player.MIN_OVERALL, Player.MAX_OVERALL));
+        if (setFrozen != null) {
+            JButton freeze = new JButton("Congelar força atual");
+            JButton unfreeze = new JButton("Descongelar");
+            freeze.addActionListener(event -> setFrozen.accept(true));
+            unfreeze.addActionListener(event -> setFrozen.accept(false));
+            JPanel actions = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.LEADING, 4, 0));
+            actions.add(freeze);
+            actions.add(unfreeze);
+            SwingMainWindow.addRow(profile, "Ao vivo", actions);
+        }
         energy = field(profile, "Energia", new NumericSpinner("Energia", 0, Player.MIN_ENERGY, Player.MAX_ATTRIBUTE));
         shirtNumber = number(profile, "Número da camisa", 0, PlayerExtraAttributes.MAX_SHIRT_NUMBER);
         firstTrait = trait(profile, "Característica 1");

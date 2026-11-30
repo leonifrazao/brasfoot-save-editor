@@ -5,7 +5,6 @@ import br.com.saveeditor.brasfoot.presentation.model.ManagerRow;
 import br.com.saveeditor.brasfoot.presentation.model.PlayerRow;
 import br.com.saveeditor.brasfoot.presentation.model.TeamRow;
 import br.com.saveeditor.brasfoot.presentation.presenter.BrasfootPresenter;
-import br.com.saveeditor.brasfoot.util.StringUtils;
 
 import javax.swing.*;
 import java.awt.BorderLayout;
@@ -18,8 +17,6 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.time.format.ResolverStyle;
-import java.util.Arrays;
-import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -31,13 +28,14 @@ final class TransferPanel extends JTabbedPane {
     private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("dd/MM/uuuu")
             .withResolverStyle(ResolverStyle.STRICT);
     private final BrasfootPresenter presenter;
-    private final SearchableChoice origin = new SearchableChoice("Pesquisar time de origem");
-    private final SearchableChoice playerDestination = new SearchableChoice("Pesquisar time de destino");
-    private final SearchableChoice manager = new SearchableChoice("Pesquisar técnico ou time atual");
-    private final SearchableChoice managerDestination = new SearchableChoice("Pesquisar time de destino");
+    private final TeamPicker origin = new TeamPicker("Pesquisar time de origem");
+    private final TeamPicker playerDestination = new TeamPicker("Pesquisar time de destino");
+    private final SearchablePicker<ManagerRow> manager = new SearchablePicker<>(
+            "Pesquisar técnico ou time atual", ManagerRow::id, this::managerLabel, row -> "");
+    private final TeamPicker managerDestination = new TeamPicker("Pesquisar time de destino");
     private final RecordTable<PlayerRow> originRoster = rosterTable();
     private final RecordTable<PlayerRow> destinationRoster = rosterTable();
-    private final JTextField playerSearch = new JTextField(22);
+    private final SearchField playerSearch = new SearchField("Pesquisar jogador na origem", 22);
     private final JTextField transferFee = new JTextField(12);
     private final TransferDay transferDate;
     private final JTextField transferSalary = new JTextField(12);
@@ -48,39 +46,28 @@ final class TransferPanel extends JTabbedPane {
     private final Map<Integer, String> teamNames = new HashMap<>();
     private List<ManagerRow> managers = List.of();
 
-    TransferPanel(BrasfootPresenter presenter) {
+    TransferPanel(BrasfootPresenter presenter, JButton aiMarketRules) {
         this.presenter = presenter;
         transferDate = new TransferDay("Data no histórico", "Data do jogo", presenter::currentGameDate);
         transferContractEnd = new TransferDay("Fim do contrato", "Manter atual", this::contractEndOrGameDate);
-        addTab("Jogadores", playerForm());
+        addTab("Jogadores", playerForm(aiMarketRules));
         addTab("Técnicos", managerForm());
-        origin.addActionListener(e -> loadRoster(origin, originRoster, true));
-        origin.onFilter(() -> {
-            if (selection(origin) == null) loadRoster(origin, originRoster, true);
-        });
-        playerDestination.addActionListener(e -> loadRoster(playerDestination, destinationRoster, true));
-        playerDestination.onFilter(() -> {
-            if (selection(playerDestination) == null) loadRoster(playerDestination, destinationRoster, true);
-        });
-        for (SearchableChoice combo : List.of(manager, managerDestination)) {
-            combo.onFilter(this::updateButtons);
-        }
+        origin.onSelection(team -> loadRoster(origin, originRoster, true));
+        playerDestination.onSelection(team -> loadRoster(playerDestination, destinationRoster, true));
         originRoster.onSelection(row -> updateButtons());
-        manager.addActionListener(e -> updateButtons());
-        managerDestination.addActionListener(e -> updateButtons());
+        manager.onSelection(row -> updateButtons());
+        managerDestination.onSelection(team -> updateButtons());
         movePlayer.addActionListener(e -> transferSelectedPlayer());
-        moveManager.addActionListener(e -> presenter.transferManager(selection(manager).id(), selection(managerDestination).id()));
+        moveManager.addActionListener(e -> presenter.transferManager(manager.selection().id(), managerDestination.selection().id()));
         updateButtons();
     }
 
     void setTeams(List<TeamRow> rows) {
         teamNames.clear();
         rows.forEach(team -> teamNames.put(team.id(), team.name()));
-        List<Choice> clubs = rows.stream().map(team -> new Choice(team.id(), team.name() + " · " + team.id(),
-                StringUtils.normalize(team.name() + " " + Objects.toString(team.alias(), "") + " " + team.id()))).toList();
-        playerDestination.setChoices(clubs, selection(playerDestination));
-        managerDestination.setChoices(clubs, selection(managerDestination));
-        origin.setChoices(clubs, selection(origin));
+        playerDestination.setItems(rows);
+        managerDestination.setItems(rows);
+        origin.setItems(rows);
         refreshRosters();
         updateManagerChoices();
     }
@@ -93,29 +80,24 @@ final class TransferPanel extends JTabbedPane {
     void clear() {
         setTeams(List.of());
         setManagers(List.of());
-        for (SearchableChoice combo : List.of(origin, playerDestination, manager, managerDestination)) {
-            combo.search.setText("");
-        }
         playerSearch.setText("");
         clearTransferTerms();
     }
 
-    private JPanel playerForm() {
+    private JPanel playerForm(JButton aiMarketRules) {
         JPanel selectors = new JPanel(new GridLayout(1, 2, 12, 0));
         selectors.add(rosterSelector("Time de origem", origin));
         selectors.add(rosterSelector("Time de destino", playerDestination));
 
-        playerSearch.putClientProperty("JTextField.placeholderText", "Pesquisar jogador na origem");
-        playerSearch.putClientProperty("JTextField.showClearButton", true);
-        playerSearch.getAccessibleContext().setAccessibleName("Pesquisar jogador no elenco de origem");
-        playerSearch.getDocument().addDocumentListener(SwingMainWindow.change(() -> {
-            String query = StringUtils.normalize(playerSearch.getText()).strip();
-            originRoster.filter(row -> StringUtils.normalize(row.name() + " " + row.id()).contains(query));
-        }));
+        playerSearch.onSearch(() -> {
+            var query = playerSearch.matcher();
+            originRoster.filter(row -> query.test(row.name() + " " + row.id()));
+        });
         JPanel header = new JPanel(new BorderLayout(0, 6));
         header.add(selectors, BorderLayout.CENTER);
-        JPanel search = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
-        search.add(playerSearch);
+        JPanel search = new JPanel(new BorderLayout(8, 0));
+        search.add(playerSearch, BorderLayout.WEST);
+        search.add(aiMarketRules, BorderLayout.EAST);
         header.add(search, BorderLayout.SOUTH);
 
         JPanel rosters = new JPanel(new GridLayout(1, 2, 12, 0));
@@ -170,7 +152,7 @@ final class TransferPanel extends JTabbedPane {
             return;
         }
 
-        if (presenter.transferPlayer(selection(origin).id(), selected.id(), selection(playerDestination).id(), terms)) {
+        if (presenter.transferPlayer(origin.selection().id(), selected.id(), playerDestination.selection().id(), terms)) {
             clearTransferTerms();
             if (selected.draftKey() < 0) destinationRoster.revealRecord(selected.draftKey());
         }
@@ -202,12 +184,12 @@ final class TransferPanel extends JTabbedPane {
         return Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate();
     }
 
-    private JPanel rosterSelector(String label, SearchableChoice club) {
+    private JPanel rosterSelector(String label, TeamPicker club) {
         JPanel panel = new JPanel(new BorderLayout(0, 4));
         JLabel title = new JLabel(label);
         title.setLabelFor(club);
         panel.add(title, BorderLayout.NORTH);
-        panel.add(club.withSearch(), BorderLayout.CENTER);
+        panel.add(club, BorderLayout.CENTER);
         return panel;
     }
 
@@ -222,8 +204,8 @@ final class TransferPanel extends JTabbedPane {
 
     private JPanel managerForm() {
         JPanel form = new JPanel(new GridBagLayout());
-        SwingMainWindow.addRow(form, "Técnico", manager.withSearch());
-        SwingMainWindow.addRow(form, "Time de destino", managerDestination.withSearch());
+        SwingMainWindow.addRow(form, "Técnico", manager);
+        SwingMainWindow.addRow(form, "Time de destino", managerDestination);
         SwingMainWindow.addRow(form, "", moveManager);
         return wrap(form, new JLabel("Se o destino tiver um técnico de computador, ele assume o clube de origem ou fica sem clube."));
     }
@@ -243,52 +225,40 @@ final class TransferPanel extends JTabbedPane {
         loadRoster(playerDestination, destinationRoster, false);
     }
 
-    private void loadRoster(SearchableChoice club, RecordTable<PlayerRow> table, boolean newClub) {
-        Choice team = selection(club);
+    private void loadRoster(TeamPicker club, RecordTable<PlayerRow> table, boolean newClub) {
+        TeamRow team = club.selection();
         table.setRows(team == null ? List.of() : presenter.rosterForTransfer(team.id()), newClub);
         updateButtons();
     }
 
     private PlayerRow selectedPlayer() {
-        return originRoster.recordAt(originRoster.getSelectedRow());
+        return originRoster.selectedRecord();
+    }
+
+    private String managerLabel(ManagerRow row) {
+        String club = teamNames.getOrDefault(row.teamId(), "Sem clube");
+        return row.name() + " · " + club + " · " + row.id();
     }
 
     private void updateManagerChoices() {
-        List<Choice> choices = managers.stream().map(row -> {
-            String club = teamNames.getOrDefault(row.teamId(), "Sem clube");
-            return new Choice(row.id(), row.name() + " · " + club + " · " + row.id());
-        }).toList();
-        manager.setChoices(choices, selection(manager));
+        manager.setItems(managers);
         updateButtons();
     }
 
     private void updateButtons() {
-        Choice from = selection(origin);
-        Choice to = selection(playerDestination);
+        TeamRow from = origin.selection();
+        TeamRow to = playerDestination.selection();
         PlayerRow player = selectedPlayer();
         movePlayer.setEnabled(from != null && player != null && to != null && from.id() != to.id());
         transferDate.setAvailable(!teamNames.isEmpty());
         transferContractEnd.setAvailable(player != null);
         transferSummary.setText(player == null && to == null ? "Selecione um jogador e o time de destino."
                 : "Jogador: " + (player == null ? "—" : player.name())
-                + "   ·   Destino: " + (to == null ? "—" : teamNames.getOrDefault(to.id(), to.label())));
+                + "   ·   Destino: " + (to == null ? "—" : to.name()));
 
-        Choice coach = selection(manager);
-        Choice club = selection(managerDestination);
-        moveManager.setEnabled(coach != null && club != null && managers.stream()
-                .anyMatch(row -> row.id() == coach.id() && !Objects.equals(row.teamId(), club.id())));
-    }
-
-    private static Choice selection(JComboBox<Choice> combo) {
-        return (Choice) combo.getSelectedItem();
-    }
-
-    private record Choice(int id, String label, String searchText) {
-        Choice(int id, String label) {
-            this(id, label, StringUtils.normalize(label));
-        }
-
-        @Override public String toString() { return label; }
+        ManagerRow coach = manager.selection();
+        TeamRow club = managerDestination.selection();
+        moveManager.setEnabled(coach != null && club != null && !Objects.equals(coach.teamId(), club.id()));
     }
 
     private static final class TransferDay extends JPanel {
@@ -343,75 +313,4 @@ final class TransferPanel extends JTabbedPane {
         }
     }
 
-    private static final class SearchableChoice extends JComboBox<Choice> {
-        private final JTextField search = new JTextField(24);
-        private List<Choice> choices = List.of();
-
-        SearchableChoice(String placeholder) {
-            search.putClientProperty("JTextField.placeholderText", placeholder);
-            search.putClientProperty("JTextField.showClearButton", true);
-            search.getAccessibleContext().setAccessibleName(placeholder);
-            search.setEnabled(false);
-            setPrototypeDisplayValue(new Choice(0, "Nome para seleção no save                "));
-            setMaximumRowCount(18);
-            setEnabled(false);
-            search.addActionListener(e -> {
-                if (getItemCount() == 1) setSelectedIndex(0);
-                else if (getItemCount() > 1 && isShowing()) {
-                    requestFocusInWindow();
-                    showPopup();
-                }
-            });
-        }
-
-        JPanel withSearch() {
-            JPanel field = new JPanel(new BorderLayout(6, 0));
-            field.add(search, BorderLayout.WEST);
-            field.add(this, BorderLayout.CENTER);
-            return field;
-        }
-
-        void onFilter(Runnable changed) {
-            search.getDocument().addDocumentListener(SwingMainWindow.change(() -> {
-                filter(selection(this));
-                changed.run();
-                updateSearchPopup();
-            }));
-        }
-
-        private void updateSearchPopup() {
-            if (search.getText().isBlank() || getItemCount() == 0) {
-                hidePopup();
-            } else if (search.hasFocus()) {
-                SwingUtilities.invokeLater(() -> {
-                    if (search.hasFocus() && isShowing() && !search.getText().isBlank()
-                            && getItemCount() > 0 && !isPopupVisible()) {
-                        showPopup();
-                    }
-                });
-            }
-        }
-
-        void setChoices(List<Choice> choices, Choice previous) {
-            this.choices = choices.stream()
-                    .sorted(Comparator.comparing(Choice::label, String.CASE_INSENSITIVE_ORDER))
-                    .toList();
-            search.setEnabled(!choices.isEmpty());
-            filter(previous);
-        }
-
-        private void filter(Choice previous) {
-            String[] terms = StringUtils.normalize(search.getText()).strip().split("\\s+");
-            Choice[] matches = choices.stream()
-                    .filter(choice -> Arrays.stream(terms).allMatch(choice.searchText()::contains))
-                    .toArray(Choice[]::new);
-            var model = new DefaultComboBoxModel<>(matches);
-            model.setSelectedItem(previous == null ? null : Arrays.stream(matches)
-                    .filter(choice -> choice.id() == previous.id()).findFirst().orElse(null));
-            setModel(model);
-            setEnabled(matches.length > 0);
-            search.putClientProperty("JComponent.outline", matches.length == 0 && !search.getText().isBlank()
-                    ? "error" : null);
-        }
-    }
 }

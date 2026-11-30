@@ -11,9 +11,15 @@ import br.com.saveeditor.brasfoot.application.services.ManagerManagementService;
 import br.com.saveeditor.brasfoot.application.services.PlayerManagementService;
 import br.com.saveeditor.brasfoot.application.services.SessionService;
 import br.com.saveeditor.brasfoot.application.services.TeamManagementService;
+import br.com.saveeditor.brasfoot.application.shared.LivePlayerChange;
 import br.com.saveeditor.brasfoot.application.shared.SaveEdit;
 import br.com.saveeditor.brasfoot.domain.CountryState;
+import br.com.saveeditor.brasfoot.domain.CareerRuleCompetition;
+import br.com.saveeditor.brasfoot.domain.CompetitionParticipants;
+import br.com.saveeditor.brasfoot.domain.PrizeDefault;
+import br.com.saveeditor.brasfoot.util.SeasonCompetitionPlan;
 import br.com.saveeditor.brasfoot.domain.League;
+import br.com.saveeditor.brasfoot.domain.LeagueRules;
 import br.com.saveeditor.brasfoot.domain.LeagueTableEntry;
 import br.com.saveeditor.brasfoot.domain.Manager;
 import br.com.saveeditor.brasfoot.domain.ManagerTrophy;
@@ -21,6 +27,7 @@ import br.com.saveeditor.brasfoot.domain.Player;
 import br.com.saveeditor.brasfoot.domain.PlayerExtraAttributes;
 import br.com.saveeditor.brasfoot.domain.Team;
 import br.com.saveeditor.brasfoot.domain.enums.TeamReputation;
+import br.com.saveeditor.brasfoot.domain.exceptions.UnreadableSaveException;
 import br.com.saveeditor.brasfoot.presentation.model.CountryRow;
 import br.com.saveeditor.brasfoot.presentation.model.CalendarRoundRow;
 import br.com.saveeditor.brasfoot.presentation.model.LeagueRow;
@@ -38,6 +45,7 @@ import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -119,11 +127,74 @@ public class BrasfootPresenter {
         return installationDirectory;
     }
 
+    public PreparedLiveCareer prepareLiveCareer(Path library, byte[] payload, Path source) {
+        Path previousLibrary = loadedLibrary;
+        Thread worker = Thread.currentThread();
+        ClassLoader previousLoader = worker.getContextClassLoader();
+        try {
+            Path exactLibrary = gameLibraryPort.load(library);
+            return new PreparedLiveCareer(sessionService.openLive(payload, source), exactLibrary, source);
+        } catch (RuntimeException error) {
+            if (previousLibrary != null) {
+                try {
+                    gameLibraryPort.load(previousLibrary);
+                } catch (RuntimeException restoreFailure) {
+                    error.addSuppressed(restoreFailure);
+                }
+            }
+            throw error;
+        } finally {
+            worker.setContextClassLoader(previousLoader);
+        }
+    }
+
+    public record PreparedLiveCareer(String sessionId, Path library, Path source) {}
+
+    public void showLiveCareer(PreparedLiveCareer prepared) {
+        loadedLibrary = prepared.library();
+        installationDirectory = loadedLibrary.getParent();
+        showLoadedSave(prepared.sessionId(), prepared.source());
+    }
+
+    public byte[] livePayload() {
+        return sessionService.livePayload(requireSession());
+    }
+
+    public void saveLiveOriginal(Path original, byte[] payload) {
+        sessionService.saveLiveOriginal(requireSession(), original, payload);
+    }
+
+    public void confirmLiveApplied(Path file) {
+        sessionService.markApplied(requireSession());
+        publishHistory();
+        view.showStatus("Carreira aplicada e salva com backup: " + file.getFileName());
+    }
+
     public void openSave(Path savePath) {
         try {
             loadSave(savePath);
+        } catch (UnreadableSaveException error) {
+            openGameBackup(savePath, error);
         } catch (RuntimeException e) {
             showError("Falha ao abrir save", e);
+        }
+    }
+
+    private void openGameBackup(Path savePath, UnreadableSaveException originalError) {
+        try {
+            Path backup = sessionService.findGameBackup(savePath).orElse(null);
+            if (backup == null) {
+                showError("Falha ao abrir save", originalError);
+                return;
+            }
+            if (!view.confirmGameBackup(savePath, backup)) return;
+
+            String sessionId = sessionService.openBackupCopy(backup);
+            Path recovered = sessionService.currentSavePath(UUID.fromString(sessionId));
+            showLoadedSave(sessionId, recovered);
+            view.showStatus("Cópia do backup aberta: " + recovered.getFileName());
+        } catch (RuntimeException error) {
+            showError("Falha ao abrir backup", error);
         }
     }
 
@@ -137,29 +208,25 @@ public class BrasfootPresenter {
     }
 
     private void loadSave(Path savePath) {
-        String sessionId = sessionService.open(savePath);
+        showLoadedSave(sessionService.open(savePath), savePath);
+    }
+
+    private void showLoadedSave(String sessionId, Path savePath) {
         currentSessionId = UUID.fromString(sessionId);
         view.showSessionOpened(sessionId, savePath.toAbsolutePath().normalize());
         refreshSession();
         publishHistory();
     }
 
-    public void saveCopy() {
+    public Path writeSave(boolean copy) {
         try {
-            Path outputPath = sessionService.saveCopy(requireSession().toString());
-            view.showSaveWritten(outputPath);
+            String id = requireSession().toString();
+            Path output = copy ? sessionService.saveCopy(id) : sessionService.saveOverCurrent(id);
+            if (!copy) publishHistory();
+            return output;
         } catch (RuntimeException e) {
-            showError("Falha ao salvar copia", e);
-        }
-    }
-
-    public void saveOverCurrent() {
-        try {
-            Path outputPath = sessionService.saveOverCurrent(requireSession().toString());
-            publishHistory();
-            view.showSaveWritten(outputPath);
-        } catch (RuntimeException e) {
-            showError("Falha ao substituir save", e);
+            showError(copy ? "Falha ao salvar cópia" : "Falha ao substituir save", e);
+            return null;
         }
     }
 
@@ -193,6 +260,7 @@ public class BrasfootPresenter {
         refreshTeams();
         refreshManagers();
         refreshLeagues();
+        refreshRuleCompetitions();
         refreshCountries();
         refreshCalendar();
     }
@@ -242,6 +310,45 @@ public class BrasfootPresenter {
 
     public LocalDate currentGameDate() {
         return calendarManagementService.getCurrentDate(requireSession());
+    }
+
+    private void refreshRuleCompetitions() {
+        try {
+            view.showRuleCompetitions(calendarManagementService.getRuleCompetitions(requireSession()));
+        } catch (RuntimeException error) {
+            showError("Falha ao listar competições", error);
+        }
+    }
+
+    public Map<String, PrizeDefault> defaultPrizes(String competitionId) {
+        return calendarManagementService.getDefaultPrizes(requireSession(), competitionId);
+    }
+
+    public String leaguePrizeCompetitionId(String leagueId) {
+        return leagueManagementService.prizeCompetitionId(requireSession(), leagueId);
+    }
+
+    public CompetitionParticipants competitionParticipants(String competitionId) {
+        return calendarManagementService.getParticipants(requireSession(), competitionId);
+    }
+
+    public void validateParticipants(String competitionId, SeasonCompetitionPlan plan) {
+        calendarManagementService.validateParticipants(requireSession(), competitionId, plan);
+    }
+
+    public void renameCup(String competitionId, String name) {
+        try {
+            UUID id = requireSession();
+            applyEdit(id, () -> {
+                String before = calendarManagementService.renameCup(id, competitionId, name);
+                return new SaveEdit("Nome da competição", List.of(new SaveEdit.Detail("Competição", before, name.strip())));
+            });
+            refreshRuleCompetitions();
+            refreshCalendar();
+            view.showStatus("Nome da competição atualizado.");
+        } catch (RuntimeException error) {
+            showError("Falha ao renomear competição", error);
+        }
     }
 
     private List<PlayerRow> roster(int teamId) {
@@ -371,12 +478,19 @@ public class BrasfootPresenter {
     public void loadLeagueTable(String leagueId) {
         try {
             List<LeagueTableRow> table = leagueManagementService.getTable(requireSession(), leagueId).stream()
-                    .map(this::toLeagueTableRow)
+                    .map(LeagueTableRow::from)
                     .toList();
             view.showLeagueTable(leagueId, table);
             view.showStatus(table.size() + " linhas de tabela carregadas.");
         } catch (RuntimeException e) {
             showError("Falha ao carregar tabela", e);
+            return;
+        }
+        try {
+            view.showLeagueRules(leagueId, leagueManagementService.getRules(requireSession(), leagueId));
+        } catch (RuntimeException error) {
+            view.showLeagueRules(leagueId, null);
+            log.debug("Regulamento indisponível para {}", leagueId, error);
         }
     }
 
@@ -458,13 +572,19 @@ public class BrasfootPresenter {
                                 Boolean starLocal, Boolean starGlobal, PlayerExtraAttributes extra) {
         try {
             UUID id = requireSession();
+            String normalizedName = normalizeOptionalText(name);
+            boolean liveFieldsOnly = normalizedName == null && age == null && position == null && salary == null
+                    && side == null && contractEnd == null && characteristic1 == null && characteristic2 == null
+                    && country == null && starLocal == null && starGlobal == null && PlayerExtraAttributes.EMPTY.equals(extra);
             applyEdit(id, () -> {
                 Player before = playerManagementService.getPlayer(id, teamId, playerId);
-                Player after = playerManagementService.updatePlayer(id, teamId, playerId, normalizeOptionalText(name), age,
+                Player after = playerManagementService.updatePlayer(id, teamId, playerId, normalizedName, age,
                         overall, position, energy, salary, side, contractEnd, characteristic1, characteristic2,
                         skillGoalkeeping, skillSpeed, skillTechnique, skillPassing, skillTackling, skillPlaymaking,
                         skillFinishing, country, starLocal, starGlobal, extra);
-                return describePlayer(id, teamId, before, after);
+                SaveEdit edit = describePlayer(id, teamId, before, after);
+                return liveFieldsOnly ? new SaveEdit(edit.title(), edit.details(),
+                        livePlayerChanges(teamId, toPlayerRow(before), toPlayerRow(after))) : edit;
             });
             loadPlayers(teamId);
             view.showStatus("Jogador atualizado.");
@@ -535,11 +655,16 @@ public class BrasfootPresenter {
             SaveEdit edit = applyEdit(sessionId, () -> {
                 var response = playerManagementService.batchUpdatePlayers(sessionId, teamId, commands);
                 long succeeded = response.getResults().stream().filter(r -> r.isSuccess()).count();
-                return EditDescriptions.describe(succeeded + "/" + commands.size() + " jogadores · " + teamName(sessionId, teamId),
+                SaveEdit description = EditDescriptions.describe(succeeded + "/" + commands.size() + " jogadores · " + teamName(sessionId, teamId),
                         "Idade", age, "Força", overall, "Posição", position, "Energia", energy, "País", country,
                         "Goleiro", skillGoalkeeping, "Velocidade", skillSpeed, "Técnica", skillTechnique,
                         "Passe", skillPassing, "Desarme", skillTackling, "Armação", skillPlaymaking,
                         "Finalização", skillFinishing, "Estrela local", starLocal, "Estrela mundial", starGlobal);
+                if (succeeded != commands.size() || age != null || position != null || country != null
+                        || starLocal != null || starGlobal != null) return description;
+                var changes = response.getResults().stream().flatMap(result -> livePlayerChanges(teamId,
+                        currentPlayers.get(result.getIndex()), toPlayerRow(result.getData())).stream()).toList();
+                return new SaveEdit(description.title(), description.details(), changes);
             });
             loadPlayers(teamId);
             view.showStatus("Edição em lote: " + edit.title() + ".");
@@ -728,6 +853,26 @@ public class BrasfootPresenter {
         }
     }
 
+    public boolean updateLeagueRules(String leagueId, LeagueRules.Update update) {
+        try {
+            UUID id = requireSession();
+            applyEdit(id, () -> {
+                LeagueRules before = leagueManagementService.getRules(id, leagueId);
+                LeagueRules after = leagueManagementService.updateRules(id, leagueId, update);
+                String title = before.name().isBlank() ? "Regulamento da liga" : "Regulamento · " + before.name();
+                return EditDescriptions.compare(title, before, after);
+            });
+            refreshLeagues();
+            refreshRuleCompetitions();
+            refreshCalendar();
+            view.showStatus("Regulamento atualizado.");
+            return true;
+        } catch (RuntimeException error) {
+            showError("Falha ao atualizar regulamento", error);
+            return false;
+        }
+    }
+
     public void updateCountryLevel(String countryId, int level) {
         try {
             UUID id = requireSession();
@@ -751,6 +896,33 @@ public class BrasfootPresenter {
         var details = new ArrayList<>(edit.details());
         details.addAll(EditDescriptions.compare(edit.title(), before.getExtraAttributes(), after.getExtraAttributes()).details());
         return new SaveEdit(edit.title(), details);
+    }
+
+    private static List<LivePlayerChange> livePlayerChanges(int teamId, PlayerRow before, PlayerRow after) {
+        var target = new LivePlayerChange.Target(teamId, before.id(), before.name());
+        var changes = new ArrayList<LivePlayerChange>();
+        for (var attribute : LivePlayerChange.Attribute.values()) {
+            Integer oldValue = liveAttribute(before, attribute);
+            Integer newValue = liveAttribute(after, attribute);
+            if (oldValue != null && newValue != null && !oldValue.equals(newValue)) {
+                changes.add(new LivePlayerChange(target, attribute, oldValue, newValue));
+            }
+        }
+        return changes;
+    }
+
+    private static Integer liveAttribute(PlayerRow row, LivePlayerChange.Attribute attribute) {
+        return switch (attribute) {
+            case OVERALL -> row.overall();
+            case ENERGY -> row.energy();
+            case GOALKEEPING -> row.skillGoalkeeping();
+            case SPEED -> row.skillSpeed();
+            case TECHNIQUE -> row.skillTechnique();
+            case PASSING -> row.skillPassing();
+            case TACKLING -> row.skillTackling();
+            case PLAYMAKING -> row.skillPlaymaking();
+            case FINISHING -> row.skillFinishing();
+        };
     }
 
     private SaveEdit describeManagerUpdate(UUID id, int managerId, Manager update) {
@@ -824,11 +996,6 @@ public class BrasfootPresenter {
         return new LeagueRow(league.id(), league.name(), league.path(), league.teamCount());
     }
 
-    private LeagueTableRow toLeagueTableRow(LeagueTableEntry entry) {
-        return new LeagueTableRow(entry.position(), entry.teamId(), entry.teamName(), entry.points(), entry.played(),
-                entry.wins(), entry.draws(), entry.losses(), entry.goalsFor(), entry.goalsAgainst(),
-                entry.goalDifference());
-    }
 
     private CountryRow toCountryRow(CountryState country) {
         return new CountryRow(country.id(), country.name(), country.group(), country.level(), country.divisionCount());

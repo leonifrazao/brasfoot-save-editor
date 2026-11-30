@@ -107,6 +107,49 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>default-compile</id>
+                        <configuration>
+                            <excludes>
+                                <exclude>**/live/agent/*.java</exclude>
+                                <exclude>**/util/CompetitionIdentity.java</exclude>
+                                <exclude>**/util/CareerPrizeDefaults.java</exclude>
+                                <exclude>**/util/CareerRuleProfile.java</exclude>
+                                <exclude>**/util/SeasonCompetition*.java</exclude>
+                            </excludes>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>career-rules-java8</id>
+                        <phase>process-sources</phase>
+                        <goals><goal>compile</goal></goals>
+                        <configuration>
+                            <release>8</release>
+                            <proc>none</proc>
+                            <includes>
+                                <include>**/util/CompetitionIdentity.java</include>
+                                <include>**/util/CareerPrizeDefaults.java</include>
+                                <include>**/util/CareerRuleProfile.java</include>
+                                <include>**/util/SeasonCompetition*.java</include>
+                            </includes>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>live-agent-java8</id>
+                        <phase>compile</phase>
+                        <goals>
+                            <goal>compile</goal>
+                        </goals>
+                        <configuration>
+                            <release>8</release>
+                            <proc>none</proc>
+                            <includes>
+                                <include>**/live/agent/*.java</include>
+                            </includes>
+                        </configuration>
+                    </execution>
+                </executions>
                 <configuration>
                     <annotationProcessorPaths>
                         <path>

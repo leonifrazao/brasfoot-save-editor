@@ -14,6 +14,7 @@ public class Player {
     public static final int MIN_AGE = 15;
     public static final int MAX_AGE = 50;
     public static final int MIN_OVERALL = 1;
+    public static final int MAX_OVERALL = Integer.MAX_VALUE;
     public static final int MIN_ENERGY = -1;
     public static final int MIN_SKILL = 0;
     public static final int MAX_ATTRIBUTE = 100;
@@ -57,9 +58,7 @@ public class Player {
         if (age < MIN_AGE || age > MAX_AGE) {
             throw new IllegalArgumentException("Invalid age: must be between 15 and 50");
         }
-        if (overall < MIN_OVERALL || overall > MAX_ATTRIBUTE) {
-            throw new IllegalArgumentException("Invalid overall: must be between 1 and 100");
-        }
+        validateOverall(overall);
         if (PlayerPosition.fromCode(position).getCode() != position) {
             throw new IllegalArgumentException("Invalid position: must be 0 to 4");
         }
@@ -112,10 +111,12 @@ public class Player {
 
 
     public void setOverall(int value) {
-        if (value < MIN_OVERALL || value > MAX_ATTRIBUTE) {
-            throw new IllegalArgumentException("Invalid overall: must be between 1 and 100");
-        }
+        validateOverall(value);
         this.overall = value;
+    }
+
+    private static void validateOverall(int value) {
+        if (value < MIN_OVERALL) throw new IllegalArgumentException("Invalid overall: must be at least 1");
     }
 
 

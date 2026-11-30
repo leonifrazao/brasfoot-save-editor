@@ -19,6 +19,7 @@ import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -55,18 +56,51 @@ public class SessionService implements UploadSaveUseCase, DownloadSaveUseCase {
     }
 
     public synchronized String open(Path savePath) {
+        Path absolutePath = savePath.toAbsolutePath().normalize();
         try {
-            Path absolutePath = savePath.toAbsolutePath().normalize();
             SaveContext context = loadSavePort.load(Files.readAllBytes(absolutePath));
-            context.setCurrentFilePath(absolutePath.toString());
-            UUID sessionId = UUID.randomUUID();
-            sessionStatePort.save(new Session(sessionId, context));
-            history = new SessionEditHistory();
-            log.info("Save opened from {} with session {}", absolutePath, sessionId);
-            return sessionId.toString();
+            return openContext(context, absolutePath);
         } catch (IOException e) {
             throw new IllegalArgumentException("Could not read save file: " + savePath, e);
         }
+    }
+
+    public synchronized String openLive(byte[] payload, Path source) {
+        SaveContext context = loadSavePort.load(payload);
+        return openContext(context, source.toAbsolutePath().normalize());
+    }
+
+    public Optional<Path> findGameBackup(Path savePath) {
+        Path absolutePath = savePath.toAbsolutePath().normalize();
+        String name = absolutePath.getFileName().toString();
+        if (!name.toLowerCase(Locale.ROOT).endsWith(".s22")) return Optional.empty();
+        Path backup = absolutePath.resolveSibling(name.substring(0, name.length() - 4) + ".sbck");
+        return Files.isRegularFile(backup) && Files.isReadable(backup) ? Optional.of(backup) : Optional.empty();
+    }
+
+    public synchronized String openBackupCopy(Path backup) {
+        Path absolutePath = backup.toAbsolutePath().normalize();
+        try {
+            byte[] payload = Files.readAllBytes(absolutePath);
+            SaveContext context = loadSavePort.load(payload);
+            String filename = absolutePath.getFileName().toString();
+            String base = filename.substring(0, filename.lastIndexOf('.'));
+            Path recovered = absolutePath.resolveSibling(base + "-recuperado-" + uniqueId() + ".s22");
+            // The .info next to the backup describes the primary save, which can be newer.
+            AtomicSaveFiles.write(recovered, () -> payload, null);
+            return openContext(context, recovered);
+        } catch (IOException e) {
+            throw new IllegalStateException("Não foi possível criar uma cópia do backup: " + absolutePath, e);
+        }
+    }
+
+    private String openContext(SaveContext context, Path path) {
+        context.setCurrentFilePath(path.toString());
+        UUID sessionId = UUID.randomUUID();
+        sessionStatePort.save(new Session(sessionId, context));
+        history = new SessionEditHistory();
+        log.info("Save opened from {} with session {}", path, sessionId);
+        return sessionId.toString();
     }
 
     @Override
@@ -77,6 +111,12 @@ public class SessionService implements UploadSaveUseCase, DownloadSaveUseCase {
         log.debug("Writing save payload for session: {}", id);
         byte[] payload = writeSavePort.write(session.getContext());
         return payload;
+    }
+
+    public synchronized byte[] livePayload(UUID id) {
+        Session session = sessionResolver.loadRequired(id);
+        SessionEditHistory.Snapshot current = history.currentSnapshot();
+        return current == null ? writeSavePort.write(session.getContext()) : current.payload();
     }
 
     public synchronized SaveEdit applyEdit(UUID sessionId, Supplier<SaveEdit> operation) {
@@ -159,6 +199,23 @@ public class SessionService implements UploadSaveUseCase, DownloadSaveUseCase {
             throw new IllegalStateException("O sistema de arquivos não permite publicar a cópia de forma atômica.", e);
         } catch (IOException e) {
             throw new IllegalStateException("Não foi possível gravar a cópia: " + output, e);
+        }
+    }
+
+    public synchronized void markApplied(UUID id) {
+        sessionResolver.loadRequired(id);
+        history.markSaved();
+    }
+
+    public synchronized void saveLiveOriginal(UUID id, Path original, byte[] payload) {
+        sessionResolver.loadRequired(id);
+        if (!Files.isRegularFile(original)) {
+            throw new IllegalStateException("O save original não está mais em " + original + ".");
+        }
+        try {
+            AtomicSaveFiles.replace(original, () -> payload, () -> backupCurrent(original));
+        } catch (IOException error) {
+            throw new IllegalStateException("Não foi possível substituir o save original. O arquivo foi preservado.", error);
         }
     }
 

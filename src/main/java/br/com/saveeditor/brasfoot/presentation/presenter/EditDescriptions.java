@@ -39,7 +39,9 @@ final class EditDescriptions {
             Map.entry("points", "Pontos"), Map.entry("played", "Jogos"), Map.entry("wins", "Vitórias"),
             Map.entry("draws", "Empates"), Map.entry("losses", "Derrotas"), Map.entry("goalsFor", "Gols pró"),
             Map.entry("goalsAgainst", "Gols contra"), Map.entry("goalDifference", "Saldo de gols"),
-            Map.entry("divisionCount", "Divisões"));
+            Map.entry("divisionCount", "Divisões"), Map.entry("divisionName", "Nome da divisão"),
+            Map.entry("promoted", "Vagas de acesso"), Map.entry("promotionPlayoffSpots", "Vagas de acesso via mata-mata"),
+            Map.entry("relegated", "Total de rebaixados"), Map.entry("directlyRelegated", "Rebaixados diretos"));
 
     private EditDescriptions() {}
 

@@ -77,6 +77,7 @@ public class SaveFileService {
         try (Output output = new Output(baos)) {
             kryoWriter.writeClassAndObject(output, state.getObjetoRaiz());
             kryoWriter.writeClassAndObject(output, state.getDataAfQ());
+            output.writeBytes(state.getSaveExtensions());
             output.flush();
             return saveCompatibility.encode(baos.toByteArray(), state.isCompressedSave());
         } catch (Exception e) {
@@ -90,10 +91,12 @@ public class SaveFileService {
     public NavegacaoState restoreFromSnapshot(byte[] snapshot, String originalPath) {
         Kryo kryoReader = criarKryoParaLeitura();
         BrasfootSaveCompatibility.DecodedSave decoded = saveCompatibility.decode(snapshot);
-        try (Input input = new Input(new java.io.ByteArrayInputStream(decoded.payload()))) {
+        try (Input input = new Input(decoded.payload())) {
             Object objetoRaiz = kryoReader.readClassAndObject(input);
             Object dataAfQ = kryoReader.readClassAndObject(input);
-            return new NavegacaoState(objetoRaiz, dataAfQ, originalPath, decoded.gzip());
+            // Later save-format extensions belong to the game. Preserve them as opaque bytes.
+            byte[] extensions = java.util.Arrays.copyOfRange(decoded.payload(), input.position(), decoded.payload().length);
+            return new NavegacaoState(objetoRaiz, dataAfQ, originalPath, decoded.gzip(), extensions);
         } catch (Exception e) {
             throw new RuntimeException("Failed to restore snapshot", e);
         }

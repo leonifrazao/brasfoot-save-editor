@@ -1,18 +1,25 @@
 package br.com.saveeditor.brasfoot.infrastructure.adapters.in.swing;
 
+import br.com.saveeditor.brasfoot.application.ports.out.LiveGamePort;
+import br.com.saveeditor.brasfoot.application.shared.LivePlayerChange;
 import br.com.saveeditor.brasfoot.application.shared.SaveEdit;
+import br.com.saveeditor.brasfoot.domain.CareerRuleCompetition;
+import br.com.saveeditor.brasfoot.domain.CareerRules;
+import br.com.saveeditor.brasfoot.domain.LeagueRules;
+import br.com.saveeditor.brasfoot.domain.Player;
 import br.com.saveeditor.brasfoot.presentation.model.*;
 import br.com.saveeditor.brasfoot.presentation.presenter.BrasfootPresenter;
 import br.com.saveeditor.brasfoot.presentation.view.BrasfootDesktopView;
+import br.com.saveeditor.brasfoot.util.CareerRuleProfile;
+import br.com.saveeditor.brasfoot.util.SeasonCompetitionPlan;
 import br.com.saveeditor.brasfoot.domain.enums.*;
 import javax.swing.*;
 import javax.swing.event.*;
 import javax.swing.filechooser.FileNameExtensionFilter;
-import javax.swing.table.DefaultTableModel;
-import javax.swing.table.TableCellRenderer;
 import java.awt.BorderLayout;
 import java.awt.Component;
 import java.awt.Dimension;
+import java.awt.Dialog;
 import java.awt.FlowLayout;
 import java.awt.GridLayout;
 import java.awt.GridBagConstraints;
@@ -33,6 +40,7 @@ import java.time.ZoneId;
 import java.util.*;
 import java.util.List;
 import java.util.function.Function;
+import java.util.concurrent.ExecutionException;
 import javax.swing.BoxLayout;
 
 /** Swing desktop interface: native Java widgets, with no platform-specific UI libraries. */
@@ -40,6 +48,22 @@ public final class SwingMainWindow extends JFrame implements BrasfootDesktopView
     private final BrasfootPresenter presenter;
     private final JTabbedPane tabs = new JTabbedPane();
     private final TransferPanel transfers;
+    private final LiveGamePort liveGame;
+    private final LiveEditorPanel liveEditor;
+    private final boolean liveMode;
+    private LiveEditorPanel.Connection liveConnection;
+    private String liveFingerprint;
+    private Path liveOriginalSave;
+    private Path openedSave;
+    private boolean freezeInProgress;
+    private boolean rulesBusy;
+    private final ParticipantEdits participantEdits = new ParticipantEdits();
+    private final JButton aiMarketRules = new JButton("Mercado da IA…");
+    private final JButton leaguePrizeRules = new JButton("Premiações…");
+    private final JButton leagueParticipants = new JButton("Participantes…");
+    private final CupEditorPanel cups;
+    private final CupEditorPanel stateLeagues;
+    private List<CareerRuleCompetition> leaguePrizeChoices = List.of();
     private JComponent playerTab;
     private final JLabel session = new JLabel("Nenhum save aberto");
     private final JButton reloadButton = new JButton("Recarregar save");
@@ -50,11 +74,7 @@ public final class SwingMainWindow extends JFrame implements BrasfootDesktopView
     private final JLabel status = new JLabel("Abra um save .s22 para comecar.");
     private final List<TeamRow> teams = new ArrayList<>();
     private final List<PlayerRow> players = new ArrayList<>();
-    private final List<LeagueRow> leagues = new ArrayList<>();
-    private final List<LeagueTableRow> leagueRows = new ArrayList<>();
-    private final List<CountryRow> countries = new ArrayList<>();
     private final List<CalendarRoundRow> calendarRounds = new ArrayList<>();
-    private final List<CalendarRoundRow> visibleCalendarRounds = new ArrayList<>();
     private final RecordTable<TeamRow> teamTable = new RecordTable<>(TeamRow::id,
             team -> new Object[]{team.id(), team.name(), team.alias(), countryName(team.country()), team.division(),
                     team.level(), team.money(), team.reputation(), team.stadiumName()},
@@ -67,35 +87,64 @@ public final class SwingMainWindow extends JFrame implements BrasfootDesktopView
             "ID", "Jogador", "Idade", "Força", "Potencial", "Posição", "Lado", "Energia", "País", "Estrelas");
     private final TeamEditorPanel teamEditor;
     private final PlayerEditorPanel playerEditor;
+    private final LeagueRulesEditorPanel leagueRulesEditor;
     private final ManagerTablePanel managerTable = new ManagerTablePanel();
-    private final JTable leagueTable = table("Pos", "ID", "Time", "Pts", "J", "V", "E", "D", "GP", "GC", "SG");
-    private final JTable countryTable = table("ID", "Pais", "Grupo", "Nivel", "Divisoes");
-    private final JTable standingTable = table("Pos", "Time ID", "Time", "Pts", "J", "V", "E", "D", "GP", "GC", "SG");
-    private final JTable calendarTable = table("Data atual", "Competição", "País", "Rodada / fase", "Jogos");
+    private final StandingsTable standingTable = new StandingsTable(true);
+    private final RecordTable<CountryRow> countryTable = new RecordTable<>(CountryRow::id, row -> new Object[]{
+            row.id(), row.name(), row.group(), row.level(), row.divisionCount()
+    }, "ID", "País", "Grupo", "Nível", "Divisões");
+    private final RecordTable<CalendarRoundRow> calendarTable = new RecordTable<>(
+            row -> new CalendarRoundKey(row.eventKey(), row.date()), row -> new Object[]{
+            row.date(), row.competition(), row.country(), row.phase(), row.matchCount()
+    }, "Data atual", "Competição", "País", "Rodada / fase", "Jogos");
     private final JLabel calendarHint = new JLabel("Selecione uma rodada futura para alterar a data.");
-    private final JComboBox<CalendarCompetitionFilter> calendarCompetition = new JComboBox<>();
-    private final JComboBox<TeamRow> playerTeam = new JComboBox<>();
-    private final JTextField playerTeamSearch = new JTextField(20);
-    private final JComboBox<LeagueRow> leagueChoice = new JComboBox<>();
+    private final SearchablePicker<CalendarCompetitionFilter> calendarCompetition = new SearchablePicker<>(
+            "Pesquisar competição", CalendarCompetitionFilter::competitionKey, CalendarCompetitionFilter::label, item -> "");
+    private final TeamPicker playerTeam = new TeamPicker("Pesquisar time do elenco");
+    private final SearchField playerSearch = new SearchField("Pesquisar jogador por nome ou ID", 20);
+    private final SearchablePicker<LeagueRow> leagueChoice = new SearchablePicker<>(
+            "Pesquisar liga", LeagueRow::id, league -> league.name() + " (" + league.teamCount() + " times)", item -> "");
     private String selectedLeague;
     private final Map<String,JTextField> managerFields = fields("Nome", "Confianca diretoria", "Confianca torcida");
-    private final JComboBox<TeamRow> managerTeam = new JComboBox<>();
+    private final TeamPicker managerTeam = new TeamPicker("Pesquisar time do técnico");
     private final JCheckBox human = new JCheckBox("Técnico humano");
     private final JButton saveManagerButton = new JButton("Salvar técnico");
     private final Map<String,JTextField> standingFields = fields("Pontos", "Vitorias", "Empates", "Derrotas", "Gols pro", "Gols contra");
     private final JTextField countryLevel = new JTextField(8);
     private final JSpinner calendarTargetDate = dayPicker();
-    private boolean updatingPlayerTeams;
     private Integer loadedRosterId;
     private JButton batchPlayersButton;
     private JButton batchTeamsButton;
 
-    public SwingMainWindow(BrasfootPresenter presenter) {
-        super("Brasfoot Save Editor");
+    public SwingMainWindow(BrasfootPresenter presenter, LiveGamePort liveGame, boolean liveMode) {
+        super(liveMode ? "Brasfoot Save Editor — Live" : "Brasfoot Save Editor");
         this.presenter = presenter;
-        transfers = new TransferPanel(presenter);
+        this.liveGame = liveGame;
+        this.liveMode = liveMode;
+        liveEditor = liveMode ? new LiveEditorPanel(this, liveGame, presenter, this::openLiveCareer) : null;
+        if (liveMode) {
+            session.setText("Nenhuma carreira conectada");
+            status.setText("Conecte ao Brasfoot para editar a carreira aberta.");
+        }
+        transfers = new TransferPanel(presenter, aiMarketRules);
+        aiMarketRules.addActionListener(event -> openAiTransferRules());
+        leaguePrizeRules.addActionListener(event -> openLeaguePrizes());
+        leagueParticipants.addActionListener(event -> {
+            if (selectedLeague == null) return;
+            try {
+                openParticipants(presenter.leaguePrizeCompetitionId(selectedLeague));
+            } catch (RuntimeException error) {
+                showError("Falha ao abrir participantes da liga", error.getMessage());
+            }
+        });
+        cups = new CupEditorPanel("Copa", "Pesquisar copa…", "Premiações e formato…", presenter::renameCup,
+                cup -> openCompetitionPrizes(List.of(cup), "Premiações da copa"), cup -> openParticipants(cup.id()));
+        stateLeagues = new CupEditorPanel("Estadual", "Pesquisar estadual…", "Premiações…", presenter::renameCup,
+                league -> openCompetitionPrizes(List.of(league), "Premiações do estadual"), null);
+        updateRuleControls();
         teamEditor = new TeamEditorPanel(presenter);
-        playerEditor = new PlayerEditorPanel(presenter);
+        playerEditor = new PlayerEditorPanel(presenter, liveMode ? this::setPlayerOverallFrozen : null);
+        leagueRulesEditor = new LeagueRulesEditorPanel(presenter);
         presenter.attach(this);
         setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
         addWindowListener(new WindowAdapter() {
@@ -126,13 +175,21 @@ public final class SwingMainWindow extends JFrame implements BrasfootDesktopView
         redoButton.setEnabled(false);
         undoButton.setToolTipText("Desfazer a última edição aplicada");
         redoButton.setToolTipText("Refazer a edição desfeita");
-        toolbar.add(libraryButton);
-        toolbar.add(openButton);
-        toolbar.add(reloadButton);
+        if (liveMode) {
+            JButton connect = new JButton("Conectar ao Brasfoot");
+            connect.addActionListener(event -> connectLive());
+            toolbar.add(connect);
+        } else {
+            toolbar.add(libraryButton);
+            toolbar.add(openButton);
+            toolbar.add(reloadButton);
+        }
         toolbar.add(saveButton);
         toolbar.add(undoButton);
         toolbar.add(redoButton);
-        toolbar.add(session);
+        JPanel header = new JPanel(new BorderLayout(4, 0));
+        header.add(toolbar, BorderLayout.WEST);
+        header.add(session, BorderLayout.CENTER);
         int shortcut = Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
         bindHistoryShortcut(KeyStroke.getKeyStroke(KeyEvent.VK_Z, shortcut), "undoSaveEdit", undoButton);
         bindHistoryShortcut(KeyStroke.getKeyStroke(KeyEvent.VK_Y, shortcut), "redoSaveEdit", redoButton);
@@ -144,13 +201,63 @@ public final class SwingMainWindow extends JFrame implements BrasfootDesktopView
         tabs.addTab("Técnicos", managerTab());
         tabs.addTab("Transferências", transfers);
         tabs.addTab("Ligas", leaguesTab());
+        tabs.addTab("Copas", new JScrollPane(cups));
         tabs.addTab("Paises", countryTab());
         tabs.addTab("Calendario", calendarTab());
         tabs.addChangeListener(e -> {
             if (tabs.getSelectedComponent() == transfers) transfers.refreshRosters();
         });
         JPanel root = new JPanel(new BorderLayout(6,6)); root.setBorder(BorderFactory.createEmptyBorder(8,8,8,8));
-        root.add(toolbar, BorderLayout.NORTH); root.add(tabs, BorderLayout.CENTER); root.add(status, BorderLayout.SOUTH); setContentPane(root);
+        root.add(header, BorderLayout.NORTH); root.add(tabs, BorderLayout.CENTER); root.add(status, BorderLayout.SOUTH); setContentPane(root);
+    }
+
+    void connectLive() {
+        if (confirmLeavingChanges("Conectar ao Brasfoot")) liveEditor.open();
+    }
+
+    private void openLiveCareer(LiveEditorPanel.Capture capture) {
+        presenter.showLiveCareer(capture.prepared());
+        liveConnection = capture.connection();
+        liveFingerprint = capture.fingerprint();
+        liveOriginalSave = capture.originalSave();
+        updateRuleControls();
+        session.setText(liveOriginalSave == null ? "Carreira capturada · PID " + liveConnection.pid()
+                : "Carreira ao vivo · " + liveOriginalSave.getFileName());
+        session.setToolTipText(liveOriginalSave == null ? capture.prepared().library().toString() : liveOriginalSave.toString());
+        showStatus(capture.rulesWarning() == null ? "Carreira aberta para edição."
+                : "Carreira aberta. Falha ao restaurar regras: " + capture.rulesWarning());
+    }
+
+    private void setPlayerOverallFrozen(boolean frozen) {
+        PlayerRow player = playerTable.selectedRecord();
+        var connection = liveConnection;
+        Path original = liveOriginalSave;
+        if (player == null || connection == null || freezeInProgress || loadedRosterId == null) return;
+        if (original == null) {
+            showStatus("Salve a carreira no Brasfoot e reconecte o editor para congelar a força.");
+            return;
+        }
+        var target = new LivePlayerChange.Target(loadedRosterId, player.id(), player.name());
+        freezeInProgress = true;
+        new SwingWorker<Integer, Void>() {
+            @Override protected Integer doInBackground() throws Exception {
+                return liveGame.setOverallFrozen(connection.jdk(), connection.pid(), original, target, frozen);
+            }
+
+            @Override protected void done() {
+                freezeInProgress = false;
+                try {
+                    int value = get();
+                    if (!Objects.equals(connection, liveConnection) || !Objects.equals(original, liveOriginalSave)) return;
+                    showStatus(frozen ? "Força de " + player.name() + " congelada em " + value + "."
+                            : "Força de " + player.name() + " descongelada.");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException error) {
+                    showError("Falha ao atualizar congelamento", error.getCause().getMessage());
+                }
+            }
+        }.execute();
     }
 
     private void bindHistoryShortcut(KeyStroke key, String action, JButton button) {
@@ -163,21 +270,17 @@ public final class SwingMainWindow extends JFrame implements BrasfootDesktopView
     }
 
     private JComponent teamTab() {
-        JTextField filter = new JTextField();
-        filter.putClientProperty("JTextField.placeholderText", "Pesquisar time por nome, ID, apelido, país ou estádio");
-        filter.putClientProperty("JTextField.showClearButton", true);
-        filter.getDocument().addDocumentListener(change(() -> {
-            String query = filter.getText().strip().toLowerCase(Locale.ROOT);
-            teamTable.filter(team -> (team.id() + " " + team.name() + " " + team.alias() + " "
-                    + countryName(team.country()) + " " + team.division() + " " + team.stadiumName())
-                    .toLowerCase(Locale.ROOT).contains(query));
-        }));
+        SearchField filter = new SearchField("Pesquisar time por nome, ID, apelido, país ou estádio", 24);
+        filter.onSearch(() -> {
+            var query = filter.matcher();
+            teamTable.filter(team -> query.test(TeamPicker.searchText(team)));
+        });
         batchTeamsButton = new JButton("Edição em lote…");
         batchTeamsButton.setEnabled(false);
         batchTeamsButton.addActionListener(e -> showBatchTeamEditor());
         JButton viewPlayers = new JButton("Ver jogadores também");
         viewPlayers.setEnabled(false);
-        viewPlayers.addActionListener(e -> openRoster(teamTable.recordAt(teamTable.getSelectedRow())));
+        viewPlayers.addActionListener(e -> openRoster(teamTable.selectedRecord()));
         teamTable.onSelection(team -> {
             viewPlayers.setEnabled(team != null);
             teamEditor.showRecord(team == null ? null : team.id(), team);
@@ -303,73 +406,39 @@ public final class SwingMainWindow extends JFrame implements BrasfootDesktopView
         TeamBatchAction(String label) { this.label = label; }
     }
     private JComponent playerTab() {
-        playerTeam.setRenderer(new DefaultListCellRenderer() {
-            @Override public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean selected, boolean focus) {
-                super.getListCellRendererComponent(list, value, index, selected, focus);
-                if (value instanceof TeamRow team) setText(team.id() + " - " + team.name());
-                return this;
+        playerTeam.onSelection(team -> {
+            if (team == null) {
+                clearRoster();
+            } else if (!Objects.equals(loadedRosterId, team.id())) {
+                presenter.loadPlayers(team.id());
+                if (!Objects.equals(loadedRosterId, team.id())) playerTeam.selectByKey(loadedRosterId);
             }
-        });
-        playerTeam.setMaximumRowCount(16);
-        playerTeam.setPrototypeDisplayValue(new TeamRow(0, " Time do elenco             ", null, 0, null,
-                null, null, null, null, null, null, null, null, null));
-        playerTeamSearch.putClientProperty("JTextField.placeholderText", "Pesquisar time do elenco");
-        playerTeamSearch.putClientProperty("JTextField.showClearButton", true);
-        playerTeamSearch.getDocument().addDocumentListener(change(this::filterPlayerTeams));
-        playerTeam.addActionListener(e -> {
-            if (updatingPlayerTeams || !(playerTeam.getSelectedItem() instanceof TeamRow team)
-                    || Objects.equals(loadedRosterId, team.id())) return;
-            presenter.loadPlayers(team.id());
-            if (!Objects.equals(loadedRosterId, team.id())) filterPlayerTeams();
         });
         batchPlayersButton = new JButton("Edição em lote…");
         batchPlayersButton.addActionListener(e -> showBatchPlayerEditor());
         batchPlayersButton.setEnabled(false);
         playerTable.onSelection(player -> playerEditor.showRecord(
                 player == null ? null : new PlayerEditorPanel.Key(loadedRosterId, player.draftKey()), player));
+        playerSearch.onSearch(() -> {
+            var query = playerSearch.matcher();
+            playerTable.filter(player -> query.test(player.name() + " " + player.id()));
+        });
+        JPanel filters = new JPanel(new GridLayout(1, 2, 6, 0));
+        filters.add(playerTeam);
+        filters.add(playerSearch);
         configureColumns(playerTable, 42, 175, 48, 48, 68, 74, 60, 63, 92, 75);
-
-        JPanel selector = new JPanel(new GridLayout(1, 2, 6, 0));
-        JLabel selectorLabel = new JLabel("Time do elenco");
-        selectorLabel.setLabelFor(playerTeam);
-        JPanel club = new JPanel(new BorderLayout(6, 0));
-        club.add(selectorLabel, BorderLayout.WEST);
-        club.add(playerTeam, BorderLayout.CENTER);
-        selector.add(playerTeamSearch);
-        selector.add(club);
-        return editSplit(tablePanel(selector, playerTable, batchPlayersButton), playerEditor);
+        return editSplit(tablePanel(filters, playerTable, batchPlayersButton), playerEditor);
     }
 
-    private void filterPlayerTeams() {
-        String query = playerTeamSearch.getText().strip().toLowerCase(Locale.ROOT);
-        List<TeamRow> matches = teams.stream()
-                .filter(team -> (team.id() + " " + team.name() + " " + team.alias() + " " + countryName(team.country()))
-                        .toLowerCase(Locale.ROOT).contains(query))
-                .sorted(Comparator.comparing(TeamRow::name, String.CASE_INSENSITIVE_ORDER))
-                .toList();
-        TeamRow loaded = teams.stream().filter(team -> Objects.equals(loadedRosterId, team.id())).findFirst().orElse(null);
-        var model = new DefaultComboBoxModel<>(matches.toArray(TeamRow[]::new));
-        model.setSelectedItem(loaded);
-        updatingPlayerTeams = true;
-        try {
-            playerTeam.setModel(model);
-        } finally {
-            updatingPlayerTeams = false;
-        }
-        if (!query.isEmpty() && !matches.isEmpty() && playerTeamSearch.hasFocus()) {
-            SwingUtilities.invokeLater(() -> {
-                if (playerTeamSearch.hasFocus() && playerTeam.isShowing()
-                        && playerTeam.getItemCount() > 0 && !playerTeam.isPopupVisible()) {
-                    playerTeam.showPopup();
-                }
-            });
-        } else if (matches.isEmpty() && playerTeam.isPopupVisible()) {
-            playerTeam.hidePopup();
-        }
+    private void clearRoster() {
+        loadedRosterId = null;
+        players.clear();
+        playerTable.setRows(List.of(), true);
+        batchPlayersButton.setEnabled(false);
     }
 
     private void showBatchPlayerEditor() {
-        TeamRow team = (TeamRow) playerTeam.getSelectedItem();
+        TeamRow team = playerTeam.selection();
         if (team == null || players.isEmpty()) {
             showError("Edição em lote", "Escolha um time com jogadores carregados.");
             return;
@@ -378,7 +447,7 @@ public final class SwingMainWindow extends JFrame implements BrasfootDesktopView
         JPanel form = new JPanel(new GridBagLayout());
         form.setBorder(BorderFactory.createTitledBorder("Deixe -1 para manter o valor atual"));
         addBatchSpinner(form, values, "Idade", -1, 50);
-        addBatchSpinner(form, values, "Força", -1, 100);
+        addBatchSpinner(form, values, "Força", -1, Player.MAX_OVERALL);
         addBatchSpinner(form, values, "Energia", -1, 100);
         addBatchSpinner(form, values, "Goleiro", -1, 100);
         addBatchSpinner(form, values, "Velocidade", -1, 100);
@@ -457,41 +526,231 @@ public final class SwingMainWindow extends JFrame implements BrasfootDesktopView
         int value = batchValue(values, name);
         return value < 0 ? null : value;
     }
-    private JPanel managerTab(){
+    private JSplitPane managerTab() {
         managerTeam.setToolTipText("Se os dois técnicos já têm clube, eles trocam de clube. O destino precisa estar livre ou sob controle do computador.");
-        managerTeam.setRenderer(new DefaultListCellRenderer() {
-            @Override public Component getListCellRendererComponent(JList<?> list,Object value,int index,boolean selected,boolean focus) {
-                super.getListCellRendererComponent(list,value,index,selected,focus);
-                if(value instanceof TeamRow team)setText(team.name());
-                return this;
-            }
-        });
         JPanel editor = form("Editor do técnico", managerFields);
         addRow(editor, "Time", managerTeam);
         addRow(editor, "", human);
         saveManagerButton.addActionListener(e -> saveManager());
         addFormFooter(editor, saveManagerButton);
-        managerTable.addSelectionListener(e -> {
-            if (!e.getValueIsAdjusting()) loadManagerForm();
-        });
+        managerTable.onSelection(row -> loadManagerForm());
         loadManagerForm();
-        return sideBySide(managerTable, editor);
+        return editSplit(managerTable, new JScrollPane(editor));
     }
-    private JPanel leaguesTab(){
-        leagueChoice.setRenderer(new DefaultListCellRenderer() {
-            @Override public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean selected, boolean focus) {
-                super.getListCellRendererComponent(list, value, index, selected, focus);
-                if (value instanceof LeagueRow league) setText(league.name() + " (" + league.teamCount() + " times)");
-                return this;
+
+    private JSplitPane leaguesTab() {
+        leagueChoice.onSelection(league -> {
+            if (league == null) clearLeagueTable();
+            else if (!Objects.equals(selectedLeague, league.id())) {
+                clearLeagueTable();
+                presenter.loadLeagueTable(league.id());
             }
         });
-        JPanel top=new JPanel(new FlowLayout(FlowLayout.LEFT));top.add(new JLabel("Liga"));top.add(leagueChoice);
-        leagueChoice.addActionListener(e->{LeagueRow l=(LeagueRow)leagueChoice.getSelectedItem();if(l!=null)presenter.loadLeagueTable(l.id());});
-        JPanel editor=form("Editar classificacao",standingFields); JButton save=new JButton("Salvar linha");save.addActionListener(e->saveStanding());addFormFooter(editor,save);
-        standingTable.getSelectionModel().addListSelectionListener(e->{if(!e.getValueIsAdjusting())loadStandingForm();});
-        JPanel left=new JPanel(new BorderLayout());left.add(top,BorderLayout.NORTH);left.add(new JScrollPane(standingTable));
-        return sideBySide(left,editor);
+        JPanel editor = form("Editar classificação", standingFields);
+        JButton save = new JButton("Salvar linha");
+        save.setEnabled(false);
+        save.addActionListener(e -> saveStanding());
+        addFormFooter(editor, save);
+        standingTable.onSelection(row -> {
+            loadStandingForm(row);
+            save.setEnabled(row != null);
+        });
+        loadStandingForm(null);
+        JTabbedPane details = new JTabbedPane();
+        details.addTab("Classificação", new JScrollPane(editor));
+        details.addTab("Regulamento", leagueRulesEditor);
+        details.addTab("Estaduais", new JScrollPane(stateLeagues));
+        JPanel filter = new JPanel(new BorderLayout(6, 0));
+        filter.add(leagueChoice, BorderLayout.CENTER);
+        JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+        actions.add(leagueParticipants);
+        actions.add(leaguePrizeRules);
+        filter.add(actions, BorderLayout.EAST);
+        return editSplit(tablePanel(filter, standingTable), details);
     }
+
+    private void openAiTransferRules() {
+        var target = ruleTarget();
+        if (target == null || !target.editable()) return;
+        editCareerRules(target, rules -> {
+            JCheckBox block = new JCheckBox("Bloquear compras e empréstimos entre clubes da IA", rules.blockAiTransfers());
+            JPanel form = new JPanel(new BorderLayout(0, 8));
+            form.add(block, BorderLayout.NORTH);
+            if (!target.live()) form.add(new JLabel("A regra será ativada ao conectar esta carreira no Live Editor."), BorderLayout.SOUTH);
+            int choice = JOptionPane.showConfirmDialog(this, form, "Mercado da IA",
+                    JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+            return choice == JOptionPane.OK_OPTION
+                    ? new CareerRules(block.isSelected(), rules.singleFinals(), rules.prizes(), rules.participants()) : null;
+        });
+    }
+
+    private void openLeaguePrizes() {
+        try {
+            String id = selectedLeague == null ? null : presenter.leaguePrizeCompetitionId(selectedLeague);
+            var selected = leaguePrizeChoices.stream().filter(competition -> competition.id().equals(id)).toList();
+            openCompetitionPrizes(selected.isEmpty() ? leaguePrizeChoices : selected, "Premiações da liga");
+        } catch (RuntimeException error) {
+            showError("Falha ao abrir premiações da liga", error.getMessage());
+        }
+    }
+
+    private void openParticipants(String id) {
+        RuleTarget target = ruleTarget();
+        if (target == null || !target.editable()) return;
+        try {
+            var competition = presenter.competitionParticipants(id);
+            readCareerRules(target, rules -> {
+                String key = competition.profileKey();
+                var saved = rules.participants().get(key);
+                if (saved != null && saved.year() != competition.year()) saved = null;
+                var editor = new CompetitionParticipantsPanel(competition, participantEdits.current(key, saved));
+                JPanel form = new JPanel(new BorderLayout(0, 8));
+                form.add(editor, BorderLayout.CENTER);
+                form.add(new JLabel(target.live() ? "Use Salvar na janela principal para gravar o plano."
+                        : "Grave o plano em Salvar e conecte o Live Editor antes da virada."), BorderLayout.SOUTH);
+                String title = competition.name() + " · Participantes de " + competition.year();
+                Object[] choices = {"Aplicar", "Cancelar"};
+                while (JOptionPane.showOptionDialog(this, form, title, JOptionPane.DEFAULT_OPTION,
+                        JOptionPane.PLAIN_MESSAGE, null, choices, choices[0]) == 0) {
+                    var plan = editor.plan();
+                    try {
+                        presenter.validateParticipants(id, plan);
+                        participantEdits.stage(competition, saved, plan);
+                        if (!participantEdits.isEmpty()) showStatus("Plano de participantes pendente. Clique em Salvar para gravar.");
+                        else if (saved != null) showStatus("O plano de participantes já está salvo para " + saved.year() + ".");
+                        else showStatus("Carreira aberta para edição.");
+                        return false;
+                    } catch (IllegalArgumentException error) {
+                        showError("Ajuste de participantes", error.getMessage());
+                    }
+                }
+                showStatus(participantEdits.isEmpty() ? "Carreira aberta para edição."
+                        : "Plano de participantes pendente. Clique em Salvar para gravar.");
+                return false;
+            });
+        } catch (RuntimeException error) {
+            showError("Falha ao abrir participantes", error.getMessage());
+        }
+    }
+
+    private void openCompetitionPrizes(List<CareerRuleCompetition> competitions, String title) {
+        var target = ruleTarget();
+        if (target == null || competitions.isEmpty()) return;
+        editCareerRules(target, rules -> {
+            String hint = target.live() ? null : target.editable()
+                    ? "Valores-base do motor. As regras salvas entram em vigor ao conectar no Live Editor."
+                    : "Valores-base do motor. Abra a carreira .s22 para salvar regras.";
+            var panel = new CompetitionPrizesPanel(competitions, rules, target.editable(), hint, competition ->
+                    target.live()
+                            ? liveGame.readDefaultPrizes(target.connection().jdk(), target.connection().pid(),
+                                    target.save(), competition)
+                            : presenter.defaultPrizes(competition));
+            if (!target.editable()) {
+                JOptionPane.showMessageDialog(this, panel, title, JOptionPane.PLAIN_MESSAGE);
+                return null;
+            }
+            int choice = JOptionPane.showConfirmDialog(this, panel, title,
+                    JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+            return choice == JOptionPane.OK_OPTION ? panel.rules() : null;
+        });
+    }
+
+    private void editCareerRules(RuleTarget target, Function<CareerRules, CareerRules> edit) {
+        readCareerRules(target, before -> {
+            CareerRules updated = edit.apply(before);
+            if (updated != null && !updated.equals(before) && target.equals(ruleTarget())) {
+                writeCareerRules(target, updated);
+                return true;
+            }
+            showStatus("Carreira aberta para edição.");
+            return false;
+        });
+    }
+
+    private void readCareerRules(RuleTarget target, Function<CareerRules, Boolean> review) {
+        setRulesBusy(true);
+        showStatus("Lendo regras da carreira…");
+        new SwingWorker<CareerRules, Void>() {
+            @Override protected CareerRules doInBackground() throws Exception {
+                if (!target.editable()) return new CareerRules(false, Set.of(), Map.of());
+                return target.live() ? liveGame.readCareerRules(target.connection().jdk(), target.connection().pid(), target.save())
+                        : CareerRules.fromProfile(CareerRuleProfile.load(target.save()));
+            }
+
+            @Override protected void done() {
+                boolean writing = false;
+                try {
+                    if (!target.equals(ruleTarget())) return;
+                    writing = review.apply(get());
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException error) {
+                    showError("Falha ao ler regras da carreira", error.getCause().getMessage());
+                } catch (RuntimeException error) {
+                    showError("Dados do regulamento", error.getMessage());
+                } finally {
+                    if (!writing) setRulesBusy(false);
+                }
+            }
+        }.execute();
+    }
+
+    private void writeCareerRules(RuleTarget target, CareerRules rules) {
+        showStatus(target.live() ? "Aplicando regras da carreira…" : "Salvando regras da carreira…");
+        new SwingWorker<Void, Void>() {
+            @Override protected Void doInBackground() throws Exception {
+                if (target.live()) {
+                    liveGame.writeCareerRules(target.connection().jdk(), target.connection().pid(), target.save(), rules);
+                } else {
+                    var profile = new Properties();
+                    rules.writeTo(profile);
+                    CareerRuleProfile.save(target.save(), profile);
+                }
+                return null;
+            }
+
+            @Override protected void done() {
+                setRulesBusy(false);
+                if (!target.equals(ruleTarget())) return;
+                try {
+                    get();
+                    showStatus(target.live() ? "Regras da carreira gravadas e ativas no Brasfoot."
+                            : "Regras gravadas. Serão ativadas ao conectar esta carreira no Live Editor.");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException error) {
+                    showError("Falha ao gravar regras da carreira", error.getCause().getMessage());
+                }
+            }
+        }.execute();
+    }
+
+    private void setRulesBusy(boolean busy) {
+        rulesBusy = busy;
+        updateRuleControls();
+    }
+
+    private void updateRuleControls() {
+        RuleTarget target = ruleTarget();
+        boolean available = !rulesBusy && target != null;
+        aiMarketRules.setEnabled(available && target.editable());
+        leaguePrizeRules.setEnabled(available && !leaguePrizeChoices.isEmpty());
+        leagueParticipants.setEnabled(available && target.editable() && selectedLeague != null);
+        cups.setPrizesAvailable(available);
+        cups.setParticipantsAvailable(available && target.editable());
+        stateLeagues.setPrizesAvailable(available);
+    }
+
+    private RuleTarget ruleTarget() {
+        if (liveMode) return liveConnection == null || liveOriginalSave == null ? null : new RuleTarget(liveConnection, liveOriginalSave);
+        return openedSave == null ? null : new RuleTarget(null, openedSave);
+    }
+
+    private record RuleTarget(LiveEditorPanel.Connection connection, Path save) {
+        boolean live() { return connection != null; }
+        boolean editable() { return live() || save.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".s22"); }
+    }
+
     static JSpinner dayPicker() {
         var picker = new JSpinner(new SpinnerDateModel(new Date(), null, null, Calendar.DAY_OF_MONTH));
         var dateEditor = new JSpinner.DateEditor(picker, "dd/MM/yyyy");
@@ -503,13 +762,15 @@ public final class SwingMainWindow extends JFrame implements BrasfootDesktopView
 
     private JPanel calendarTab() {
         JPanel controls = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        controls.add(new JLabel("Competicao")); controls.add(calendarCompetition);
+        JLabel competitionLabel = new JLabel("Competição");
+        competitionLabel.setLabelFor(calendarCompetition);
+        controls.add(competitionLabel);
+        controls.add(calendarCompetition);
         controls.add(new JLabel("Nova data")); controls.add(calendarTargetDate);
         JButton move = new JButton("Mover rodada selecionada");
         move.addActionListener(e -> {
-            int selected = calendarTable.getSelectedRow();
-            if (selected < 0) { showError("Calendario", "Selecione uma rodada."); return; }
-            CalendarRoundRow row = visibleCalendarRounds.get(calendarTable.convertRowIndexToModel(selected));
+            CalendarRoundRow row = calendarTable.selectedRecord();
+            if (row == null) { showError("Calendário", "Selecione uma rodada."); return; }
             try {
                 calendarTargetDate.commitEdit();
                 LocalDate target = ((Date) calendarTargetDate.getValue()).toInstant().atZone(ZoneId.systemDefault()).toLocalDate();
@@ -533,22 +794,36 @@ public final class SwingMainWindow extends JFrame implements BrasfootDesktopView
         });
         controls.add(move);
         JPanel top = new JPanel(new BorderLayout()); top.add(calendarHint, BorderLayout.NORTH); top.add(controls, BorderLayout.SOUTH);
-        calendarTable.getSelectionModel().addListSelectionListener(e -> {
-            if (!e.getValueIsAdjusting()) {
-                int index = calendarTable.getSelectedRow();
-                if (index >= 0) calendarTargetDate.setValue(Date.from(visibleCalendarRounds.get(calendarTable.convertRowIndexToModel(index)).date().atStartOfDay(ZoneId.systemDefault()).toInstant()));
+        calendarTable.onSelection(row -> {
+            move.setEnabled(row != null);
+            if (row != null) {
+                calendarTargetDate.setValue(Date.from(row.date().atStartOfDay(ZoneId.systemDefault()).toInstant()));
             }
         });
-        calendarCompetition.setRenderer(enumRenderer(CalendarCompetitionFilter::label));
-        calendarCompetition.addActionListener(e -> renderCalendarRows());
-        JPanel panel = new JPanel(new BorderLayout(4, 4));
-        panel.add(top, BorderLayout.NORTH); panel.add(new JScrollPane(calendarTable), BorderLayout.CENTER);
-        return panel;
+        move.setEnabled(false);
+        calendarCompetition.onSelection(filter -> renderCalendarRows(true));
+        return tablePanel(top, calendarTable);
     }
-    private JPanel countryTab(){JPanel editor=new JPanel(new FlowLayout(FlowLayout.LEFT));editor.setBorder(BorderFactory.createTitledBorder("Editor do pais"));editor.add(new JLabel("Nivel"));editor.add(countryLevel);JButton save=new JButton("Salvar pais");save.addActionListener(e->saveCountry());editor.add(save);countryTable.getSelectionModel().addListSelectionListener(e->{CountryRow c=selected(countryTable,countries);if(c!=null)countryLevel.setText(""+c.level());});return sideBySide(new JScrollPane(countryTable),editor);}
+
+    private JSplitPane countryTab() {
+        JPanel editor = form("Editor do país", Map.of("Nível", countryLevel));
+        JButton save = new JButton("Salvar país");
+        save.setEnabled(false);
+        save.addActionListener(e -> saveCountry());
+        addFormFooter(editor, save);
+        countryTable.onSelection(row -> {
+            save.setEnabled(row != null);
+            countryLevel.setEnabled(row != null);
+            countryLevel.setText(row == null ? "" : Integer.toString(row.level()));
+        });
+        countryLevel.setEnabled(false);
+        return editSplit(tablePanel(null, countryTable), new JScrollPane(editor));
+    }
 
     @Override public void showSessionOpened(String id, Path path) {
+        openedSave = path;
         session.setText("Sessão " + id + " - " + path);
+        session.setToolTipText(session.getText());
         resetSessionViews();
         saveButton.setEnabled(true);
         reloadButton.setEnabled(true);
@@ -556,7 +831,11 @@ public final class SwingMainWindow extends JFrame implements BrasfootDesktopView
     }
 
     @Override public void showSessionClosed() {
+        openedSave = null;
+        liveConnection = null;
+        liveOriginalSave = null;
         session.setText("Nenhum save aberto");
+        session.setToolTipText(null);
         resetSessionViews();
         saveButton.setEnabled(false);
         reloadButton.setEnabled(false);
@@ -569,24 +848,22 @@ public final class SwingMainWindow extends JFrame implements BrasfootDesktopView
     }
 
     private void resetSessionViews() {
+        participantEdits.clear();
         teamEditor.clear();
         playerEditor.clear();
-        loadedRosterId = null;
+        leagueRulesEditor.clear();
         teams.clear();
-        players.clear();
         teamTable.setRows(List.of(), true);
-        playerTable.setRows(List.of(), true);
-        filterPlayerTeams();
+        playerTeam.setItems(List.of());
+        clearRoster();
+        playerSearch.setText("");
         batchTeamsButton.setEnabled(false);
-        batchPlayersButton.setEnabled(false);
         managerTable.setManagers(List.of());
-        managerTeam.removeAllItems();
+        managerTeam.setItems(List.of());
         managerTable.setTeams(List.of());
         transfers.clear();
         showLeagues(List.of());
-        selectedLeague = null;
-        leagueRows.clear();
-        fill(standingTable, List.of());
+        showRuleCompetitions(List.of());
         showCountries(List.of());
         showCalendar(List.of());
     }
@@ -598,19 +875,19 @@ public final class SwingMainWindow extends JFrame implements BrasfootDesktopView
         teams.addAll(rows);
         teamTable.setRows(rows, false);
         batchTeamsButton.setEnabled(!teams.isEmpty());
-        managerTeam.removeAllItems();
-        rows.stream().sorted(Comparator.comparing(TeamRow::name, String.CASE_INSENSITIVE_ORDER)).forEach(managerTeam::addItem);
+        playerTeam.setItems(rows);
+        managerTeam.setItems(rows);
         managerTable.setTeams(rows);
         transfers.setTeams(rows);
         loadManagerForm();
-        filterPlayerTeams();
-        if (playerTeam.getSelectedItem() instanceof TeamRow roster) presenter.loadPlayers(roster.id());
+        if (playerTeam.selection() != null) presenter.loadPlayers(playerTeam.selection().id());
+        else if (loadedRosterId != null) clearRoster();
     }
 
     @Override public void showPlayers(int teamId, List<PlayerRow> rows) {
         boolean newRoster = !Objects.equals(teamId, loadedRosterId);
         loadedRosterId = teamId;
-        if (newRoster) filterPlayerTeams();
+        if (newRoster) playerTeam.selectByKey(teamId);
         players.clear();
         players.addAll(rows);
         playerTable.setRows(rows, newRoster);
@@ -621,46 +898,86 @@ public final class SwingMainWindow extends JFrame implements BrasfootDesktopView
         managerTable.setManagers(rows);
         transfers.setManagers(rows);
     }
-    @Override public void showLeagues(List<LeagueRow> rows){leagues.clear();leagues.addAll(rows);leagueChoice.removeAllItems();rows.forEach(leagueChoice::addItem);if(!rows.isEmpty())presenter.loadLeagueTable(rows.get(0).id());}
-    @Override public void showLeagueTable(String id,List<LeagueTableRow> rows){selectedLeague=id;leagueRows.clear();leagueRows.addAll(rows);fill(standingTable,rows.stream().map(r->new Object[]{r.position(),r.teamId(),r.teamName(),r.points(),r.played(),r.wins(),r.draws(),r.losses(),r.goalsFor(),r.goalsAgainst(),r.goalDifference()}).toList());if(!rows.isEmpty())standingTable.setRowSelectionInterval(0,0);}
-    @Override public void showCountries(List<CountryRow> rows){countries.clear();countries.addAll(rows);fill(countryTable,rows.stream().map(c->new Object[]{c.id(),c.name(),c.group(),c.level(),c.divisionCount()}).toList());if(!rows.isEmpty())countryTable.setRowSelectionInterval(0,0);}
+    @Override public void showLeagues(List<LeagueRow> rows) {
+        leagueChoice.setItems(rows);
+        LeagueRow selected = leagueChoice.selection();
+        if (selected == null && !rows.isEmpty()) {
+            selected = rows.get(0);
+            leagueChoice.setSelection(selected);
+        }
+        if (selected == null) clearLeagueTable();
+        else presenter.loadLeagueTable(selected.id());
+    }
+
+    @Override public void showRuleCompetitions(List<CareerRuleCompetition> competitions) {
+        leaguePrizeChoices = competitions.stream().filter(competition -> competition.kind() == 1).toList();
+        cups.setCompetitions(competitions.stream().filter(CareerRuleCompetition::cup).toList());
+        stateLeagues.setCompetitions(competitions.stream().filter(competition -> competition.kind() == 3).toList());
+        updateRuleControls();
+    }
+
+    @Override public void showLeagueTable(String id, List<LeagueTableRow> rows) {
+        boolean newLeague = !Objects.equals(selectedLeague, id);
+        selectedLeague = id;
+        updateRuleControls();
+        standingTable.setRows(rows, newLeague);
+    }
+
+    @Override public void showLeagueRules(String id, LeagueRules rules) {
+        if (Objects.equals(selectedLeague, id)) leagueRulesEditor.showRecord(rules == null ? null : id, rules);
+    }
+
+    private void clearLeagueTable() {
+        selectedLeague = null;
+        updateRuleControls();
+        standingTable.setRows(List.of(), true);
+        leagueRulesEditor.showRecord(null, null);
+    }
+
+    @Override public void showCountries(List<CountryRow> rows) {
+        countryTable.setRows(rows, rows.isEmpty());
+    }
+
     @Override public void showCalendar(List<CalendarRoundRow> rows) {
         calendarRounds.clear();
         calendarRounds.addAll(rows);
-        CalendarCompetitionFilter previous = (CalendarCompetitionFilter) calendarCompetition.getSelectedItem();
         CalendarCompetitionFilter all = new CalendarCompetitionFilter(null, "Todas as competições");
         Map<String, CalendarCompetitionFilter> choices = new LinkedHashMap<>();
         for (CalendarRoundRow row : rows) {
             String label = row.country() == null ? row.competition() : row.competition() + " · " + row.country();
             choices.putIfAbsent(row.competitionKey(), new CalendarCompetitionFilter(row.competitionKey(), label));
         }
-        var model = new DefaultComboBoxModel<CalendarCompetitionFilter>();
-        model.addElement(all);
-        choices.values().forEach(model::addElement);
-        if (previous != null && previous.competitionKey() != null) {
-            model.setSelectedItem(choices.getOrDefault(previous.competitionKey(), all));
-        }
-        calendarCompetition.setModel(model);
-        renderCalendarRows();
+        List<CalendarCompetitionFilter> filters = new ArrayList<>(choices.values());
+        filters.add(all);
+        calendarCompetition.setItems(rows.isEmpty() ? List.of() : filters);
+        if (!rows.isEmpty() && calendarCompetition.selection() == null) calendarCompetition.setSelection(all);
+        renderCalendarRows(rows.isEmpty());
     }
 
-    private void renderCalendarRows() {
-        CalendarCompetitionFilter filter = (CalendarCompetitionFilter) calendarCompetition.getSelectedItem();
-        visibleCalendarRounds.clear();
-        calendarRounds.stream().filter(row -> filter == null || filter.competitionKey() == null
-                || filter.competitionKey().equals(row.competitionKey())).forEach(visibleCalendarRounds::add);
-        fill(calendarTable, visibleCalendarRounds.stream().map(row ->
-                new Object[]{row.date(), row.competition(), row.country(), row.phase(), row.matchCount()}).toList());
-        int count = visibleCalendarRounds.size();
+    private void renderCalendarRows(boolean newFilter) {
+        CalendarCompetitionFilter filter = calendarCompetition.selection();
+        List<CalendarRoundRow> visible = calendarRounds.stream().filter(row -> filter == null
+                || filter.competitionKey() == null || filter.competitionKey().equals(row.competitionKey())).toList();
+        calendarTable.setRows(visible, newFilter);
+        int count = visible.size();
         calendarHint.setText(switch (count) {
             case 0 -> "Nenhuma rodada ou fase futura encontrada.";
             case 1 -> "1 data editável.";
             default -> count + " datas editáveis.";
         });
-        if (count > 0) calendarTable.setRowSelectionInterval(0, 0);
     }
     @Override public void showStatus(String message){status.setText(message);}
     @Override public void showError(String title,String message){status.setText(message);JOptionPane.showMessageDialog(this,message,title,JOptionPane.ERROR_MESSAGE);}
+
+    @Override
+    public boolean confirmGameBackup(Path savePath, Path backupPath) {
+        String message = "O editor não conseguiu ler " + savePath.getFileName() + ".\n"
+                + "Abrir uma cópia do backup " + backupPath.getFileName() + "?\n"
+                + "A cópia pode corresponder a um ponto anterior da carreira.";
+        Object[] options = {"Abrir cópia do backup", "Cancelar"};
+        return JOptionPane.showOptionDialog(this, message, "Backup do Brasfoot", JOptionPane.DEFAULT_OPTION,
+                JOptionPane.WARNING_MESSAGE, null, options, options[0]) == 0;
+    }
 
     private void loadManagerForm() {
         ManagerRow manager = managerTable.selectedManager();
@@ -673,15 +990,26 @@ public final class SwingMainWindow extends JFrame implements BrasfootDesktopView
         put(managerFields, "Confianca diretoria", selected ? manager.confidenceBoard() : null);
         put(managerFields, "Confianca torcida", selected ? manager.confidenceFans() : null);
         human.setSelected(selected && Boolean.TRUE.equals(manager.human()));
-        TeamRow team = selected ? teams.stream().filter(t -> Objects.equals(t.id(), manager.teamId()))
-                .findFirst().orElse(null) : null;
-        managerTeam.setSelectedItem(team);
+        managerTeam.selectByKey(selected ? manager.teamId() : null);
     }
-    private void loadStandingForm(){LeagueTableRow r=selected(standingTable,leagueRows);if(r==null)return;put(standingFields,"Pontos",r.points());put(standingFields,"Vitorias",r.wins());put(standingFields,"Empates",r.draws());put(standingFields,"Derrotas",r.losses());put(standingFields,"Gols pro",r.goalsFor());put(standingFields,"Gols contra",r.goalsAgainst());}
+    private void loadStandingForm(LeagueTableRow row) {
+        for (JTextField field : standingFields.values()) field.setEnabled(row != null);
+        put(standingFields, "Pontos", row == null ? null : row.points());
+        put(standingFields, "Vitorias", row == null ? null : row.wins());
+        put(standingFields, "Empates", row == null ? null : row.draws());
+        put(standingFields, "Derrotas", row == null ? null : row.losses());
+        put(standingFields, "Gols pro", row == null ? null : row.goalsFor());
+        put(standingFields, "Gols contra", row == null ? null : row.goalsAgainst());
+    }
+
     private void saveManager() {
         ManagerRow manager = managerTable.selectedManager();
         if (manager == null) return;
-        TeamRow team = (TeamRow) managerTeam.getSelectedItem();
+        TeamRow team = managerTeam.selection();
+        if (team == null && !managerTeam.getText().isBlank()) {
+            showError("Time do técnico", "Selecione um time da lista ou limpe o campo para manter o atual.");
+            return;
+        }
         String teamId = team == null || Objects.equals(team.id(), manager.teamId()) ? "" : Integer.toString(team.id());
         Boolean humanChange = human.isSelected() == Boolean.TRUE.equals(manager.human()) ? null : human.isSelected();
         try {
@@ -691,8 +1019,8 @@ public final class SwingMainWindow extends JFrame implements BrasfootDesktopView
             showError("Dados inválidos", "Informe valores inteiros para a confiança da diretoria e da torcida.");
         }
     }
-    private void saveStanding(){LeagueTableRow r=selected(standingTable,leagueRows);if(r!=null)try{presenter.updateLeagueTableEntry(selectedLeague,r.teamId(),num(standingFields,"Pontos"),num(standingFields,"Vitorias"),num(standingFields,"Empates"),num(standingFields,"Derrotas"),num(standingFields,"Gols pro"),num(standingFields,"Gols contra"));}catch(Exception e){showError("Dados invalidos",e.getMessage());}}
-    private void saveCountry(){CountryRow c=selected(countryTable,countries);if(c!=null)try{presenter.updateCountryLevel(c.id(),Integer.parseInt(countryLevel.getText()));}catch(Exception e){showError("Dados invalidos",e.getMessage());}}
+    private void saveStanding(){LeagueTableRow r=standingTable.selectedRecord();if(r!=null)try{presenter.updateLeagueTableEntry(selectedLeague,r.teamId(),num(standingFields,"Pontos"),num(standingFields,"Vitorias"),num(standingFields,"Empates"),num(standingFields,"Derrotas"),num(standingFields,"Gols pro"),num(standingFields,"Gols contra"));}catch(Exception e){showError("Dados invalidos",e.getMessage());}}
+    private void saveCountry(){CountryRow c=countryTable.selectedRecord();if(c!=null)try{presenter.updateCountryLevel(c.id(),Integer.parseInt(countryLevel.getText()));}catch(Exception e){showError("Dados invalidos",e.getMessage());}}
     private void openSave() {
         JFileChooser chooser = createSaveChooser(presenter.getInstallationDirectory());
         if (chooser.showOpenDialog(this) == JFileChooser.APPROVE_OPTION && confirmLeavingChanges("Abrir outro save")) {
@@ -726,14 +1054,176 @@ public final class SwingMainWindow extends JFrame implements BrasfootDesktopView
     }
 
     private void chooseSaveMode() {
-        SaveEdit.Preview preview = presenter.savePreview();
-        if (preview == null) return;
-        Object[] choices = {"Substituir arquivo atual", "Salvar cópia", "Cancelar"};
-        int choice = JOptionPane.showOptionDialog(this, new SaveReviewPanel(preview, pendingDrafts() > 0),
-                "Revisar e salvar", JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, choices, choices[2]);
-        if (choice == 0) presenter.saveOverCurrent();
-        else if (choice == 1) presenter.saveCopy();
+        if (rulesBusy) return;
+        SaveEdit.Preview file = presenter.savePreview();
+        if (file == null) return;
+        var plans = participantEdits.changes();
+        RuleTarget target = ruleTarget();
+        if (file.steps().isEmpty() && plans.isEmpty() && target != null && target.editable()) {
+            readCareerRules(target, rules -> {
+                if (!rules.participants().isEmpty()) {
+                    int nextSeason = presenter.currentGameDate().getYear() + 1;
+                    boolean saved = rules.participants().values().stream().anyMatch(plan -> plan.year() == nextSeason);
+                    if (!saved) {
+                        openSaveReview(file, plans, target);
+                        return false;
+                    }
+                    String message = "O plano de participantes já está salvo para " + nextSeason + ".";
+                    showStatus(message);
+                    if (liveMode) return false;
+                    Object[] choices = {"Salvar cópia", "Fechar"};
+                    int choice = JOptionPane.showOptionDialog(this, message, "Plano de participantes salvo",
+                            JOptionPane.DEFAULT_OPTION, JOptionPane.INFORMATION_MESSAGE, null, choices, choices[1]);
+                    if (choice != 0) return false;
+                    Path output = presenter.writeSave(true);
+                    if (output == null) return false;
+                    saveParticipantPlans(target, output, Map.of(), true);
+                    return true;
+                }
+                openSaveReview(file, plans, target);
+                return false;
+            });
+            return;
+        }
+        openSaveReview(file, plans, target);
     }
+
+    private void openSaveReview(SaveEdit.Preview file, Map<String, SeasonCompetitionPlan> plans, RuleTarget target) {
+        boolean editFile = !file.steps().isEmpty();
+        boolean participantsOnly = !editFile && !plans.isEmpty();
+        var preview = participantEdits.review(file);
+        if (liveMode) {
+            chooseLiveSaveMode(file, preview, plans, target);
+            return;
+        }
+        Object[] choices = {participantsOnly ? "Salvar plano" : "Substituir arquivo atual", "Salvar cópia", "Cancelar"};
+        int choice = JOptionPane.showOptionDialog(this, new SaveReviewPanel(preview, pendingDrafts() > 0, false, participantsOnly),
+                "Revisar e salvar", JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, choices, choices[2]);
+        if (choice != 0 && choice != 1) return;
+        boolean copy = choice == 1;
+        Path output = participantsOnly && !copy ? target.save() : presenter.writeSave(copy);
+        if (output == null) return;
+        if (plans.isEmpty()) showSaveWritten(output);
+        else saveParticipantPlans(target, output, plans, copy);
+    }
+
+    private void chooseLiveSaveMode(SaveEdit.Preview file, SaveEdit.Preview preview,
+                                    Map<String, SeasonCompetitionPlan> plans, RuleTarget target) {
+        if (preview.steps().isEmpty()) {
+            showStatus("Nenhuma alteração pendente para aplicar.");
+            return;
+        }
+        if (liveOriginalSave == null) {
+            showError("Save da carreira indisponível", "Salve a carreira pelo Brasfoot e conecte o editor novamente.");
+            return;
+        }
+        boolean participantsOnly = file.steps().isEmpty();
+        List<LivePlayerChange> changes = file.livePlayerChanges().orElse(List.of());
+        String saveLabel = participantsOnly ? "Salvar plano" : changes.isEmpty() ? "Recarregar e salvar" : "Aplicar e salvar";
+        Object[] choices = {saveLabel, "Cancelar"};
+        int choice = JOptionPane.showOptionDialog(this, new SaveReviewPanel(preview, pendingDrafts() > 0, true, participantsOnly),
+                "Salvar em " + liveOriginalSave.getFileName(), JOptionPane.DEFAULT_OPTION,
+                JOptionPane.PLAIN_MESSAGE, null, choices, choices[1]);
+        if (choice != 0) return;
+        if (participantsOnly) saveParticipantPlans(target, target.save(), plans, false);
+        else applyLive(changes, liveOriginalSave, () -> {
+            if (!plans.isEmpty()) saveParticipantPlans(target, target.save(), plans, false);
+        });
+    }
+
+    private void saveParticipantPlans(RuleTarget target, Path output, Map<String, SeasonCompetitionPlan> plans, boolean copy) {
+        setRulesBusy(true);
+        showStatus("Gravando o plano de participantes…");
+        new SwingWorker<Void, Void>() {
+            @Override protected Void doInBackground() throws Exception {
+                if (target.live()) {
+                    liveGame.writeParticipantPlans(target.connection().jdk(), target.connection().pid(), output, plans);
+                } else {
+                    if (!Files.isRegularFile(output)) throw new IllegalStateException("O arquivo da carreira não está disponível.");
+                    var changes = new Properties();
+                    CareerRuleProfile.putParticipantChanges(changes, plans);
+                    var profile = CareerRuleProfile.withParticipantChanges(CareerRuleProfile.load(target.save()), changes);
+                    CareerRuleProfile.save(output, profile);
+                }
+                return null;
+            }
+
+            @Override protected void done() {
+                setRulesBusy(false);
+                if (!target.equals(ruleTarget())) return;
+                try {
+                    get();
+                    if (copy) {
+                        showStatus("Cópia com plano de participantes salva em " + output);
+                    } else {
+                        participantEdits.markSaved(plans);
+                        showStatus(target.live() ? "Plano de participantes salvo para a próxima temporada."
+                                : "Plano salvo. Conecte o Live Editor a esta carreira antes da virada.");
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException error) {
+                    showError("Falha ao gravar o plano de participantes", copy
+                            ? "A cópia foi gravada em " + output + ". " + error.getCause().getMessage()
+                            : error.getCause().getMessage());
+                }
+            }
+        }.execute();
+    }
+
+    private void applyLive(List<LivePlayerChange> changes, Path original, Runnable afterSave) {
+        if (liveConnection == null) return;
+        JDialog progress = new JDialog(this, "Aplicando no Brasfoot", Dialog.ModalityType.DOCUMENT_MODAL);
+        progress.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
+        JPanel body = new JPanel(new BorderLayout(0, 8));
+        body.setBorder(BorderFactory.createEmptyBorder(16, 16, 16, 16));
+        body.add(new JLabel(changes.isEmpty() ? "Recarregando a carreira editada no Brasfoot…"
+                : "Aplicando atributos e gravando o save…"), BorderLayout.NORTH);
+        JProgressBar indicator = new JProgressBar();
+        indicator.setIndeterminate(true);
+        body.add(indicator, BorderLayout.CENTER);
+        progress.setContentPane(body);
+        progress.pack();
+        progress.setLocationRelativeTo(this);
+
+        var target = liveConnection;
+        String baseline = liveFingerprint;
+        new SwingWorker<LiveApplyResult, Void>() {
+            @Override protected LiveApplyResult doInBackground() throws Exception {
+                byte[] payload = presenter.livePayload();
+                String fingerprint = changes.isEmpty()
+                        ? liveGame.apply(target.jdk(), target.pid(), baseline, payload)
+                        : liveGame.applyPlayerChanges(target.jdk(), target.pid(), baseline, changes);
+                try {
+                    presenter.saveLiveOriginal(original, payload);
+                    return new LiveApplyResult(fingerprint, null);
+                } catch (RuntimeException error) {
+                    return new LiveApplyResult(fingerprint, error);
+                }
+            }
+
+            @Override protected void done() {
+                progress.dispose();
+                try {
+                    LiveApplyResult result = get();
+                    liveFingerprint = result.fingerprint();
+                    if (result.saveError() == null) {
+                        presenter.confirmLiveApplied(original);
+                        afterSave.run();
+                    } else showError("Carreira alterada no jogo, mas não salva", result.saveError().getMessage());
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    showError("Aplicação interrompida", "Confira o estado da carreira no Brasfoot.");
+                } catch (ExecutionException error) {
+                    Throwable cause = error.getCause();
+                    showError("Falha ao aplicar no Brasfoot", cause.getMessage() == null ? cause.toString() : cause.getMessage());
+                }
+            }
+        }.execute();
+        progress.setVisible(true);
+    }
+
+    private record LiveApplyResult(String fingerprint, RuntimeException saveError) {}
 
     private void selectLibrary() {
         JFileChooser chooser = new JFileChooser();
@@ -745,14 +1235,15 @@ public final class SwingMainWindow extends JFrame implements BrasfootDesktopView
     }
 
     private int pendingDrafts() {
-        return teamEditor.draftCount() + playerEditor.draftCount();
+        return teamEditor.draftCount() + playerEditor.draftCount() + leagueRulesEditor.draftCount();
     }
 
     private boolean confirmLeavingChanges(String title) {
         boolean drafts = pendingDrafts() > 0;
-        if (!drafts && !pendingAppliedEdits) return true;
-        String message = pendingAppliedEdits
-                ? "As alterações ainda não gravadas no arquivo atual serão descartadas."
+        boolean pending = pendingAppliedEdits || !participantEdits.isEmpty();
+        if (!drafts && !pending) return true;
+        String message = pending
+                ? "As alterações não gravadas desta carreira serão descartadas."
                 : "Os rascunhos que ainda não foram aplicados serão descartados.";
         return JOptionPane.showConfirmDialog(this, message + "\nDeseja continuar?", title,
                 JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE) == JOptionPane.YES_OPTION;
@@ -767,11 +1258,13 @@ public final class SwingMainWindow extends JFrame implements BrasfootDesktopView
 
     private static JPanel tablePanel(Component filter, RecordTable<?> table, JButton... actions) {
         JPanel panel = new JPanel(new BorderLayout(0, 6));
-        panel.add(filter, BorderLayout.NORTH);
+        if (filter != null) panel.add(filter, BorderLayout.NORTH);
         panel.add(table.scrollPane(), BorderLayout.CENTER);
-        JPanel footer = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
-        for (JButton action : actions) footer.add(action);
-        panel.add(footer, BorderLayout.SOUTH);
+        if (actions.length > 0) {
+            JPanel footer = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+            for (JButton action : actions) footer.add(action);
+            panel.add(footer, BorderLayout.SOUTH);
+        }
         return panel;
     }
 
@@ -786,19 +1279,6 @@ public final class SwingMainWindow extends JFrame implements BrasfootDesktopView
         return split;
     }
 
-    private static JTable table(String... cols){JTable t=new JTable(new DefaultTableModel(cols,0){public boolean isCellEditable(int r,int c){return false;}});t.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);t.setAutoCreateRowSorter(true);t.setFillsViewportHeight(true);return t;}
-    private static void fill(JTable t,List<Object[]> rows){DefaultTableModel m=(DefaultTableModel)t.getModel();m.setRowCount(0);rows.forEach(m::addRow);}
-    private static <T>T selected(JTable table,List<T> rows){
-        int viewRow=table.getSelectedRow(); if(viewRow<0)return null;
-        Object id=table.getModel().getValueAt(table.convertRowIndexToModel(viewRow),0);
-        for(T row:rows){
-            Object rowId = row instanceof LeagueTableRow value ? value.position()
-                    : row instanceof CountryRow value ? value.id()
-                    : null;
-            if(Objects.equals(String.valueOf(rowId),String.valueOf(id)))return row;
-        }
-        return null;
-    }
     private static Map<String,JTextField> fields(String...names){Map<String,JTextField> m=new LinkedHashMap<>();for(String n:names)m.put(n,new JTextField(12));return m;}
     private static JPanel form(String title,Map<String,JTextField> fields){JPanel p=new JPanel(new GridBagLayout());p.setBorder(BorderFactory.createTitledBorder(title));for(var e:fields.entrySet())addRow(p,e.getKey(),e.getValue());return p;}
     static void addRow(JPanel panel, String label, Component field) {
@@ -817,13 +1297,13 @@ public final class SwingMainWindow extends JFrame implements BrasfootDesktopView
         panel.add(field, constraints);
     }
     private static void addFormFooter(JPanel p,Component c){GridBagConstraints g=new GridBagConstraints();g.gridx=0;g.gridy=(p.getComponentCount()+1)/2;g.gridwidth=2;g.anchor=GridBagConstraints.WEST;g.insets=new Insets(8,4,2,4);p.add(c,g);}
-    private static JPanel sideBySide(Component left,Component right){JSplitPane p=new JSplitPane(JSplitPane.HORIZONTAL_SPLIT,new JScrollPane(left),new JScrollPane(right));p.setResizeWeight(.58);JPanel out=new JPanel(new BorderLayout());out.add(p);return out;}
     private static String val(Map<String,JTextField> f,String k){return f.get(k).getText().trim();}
     private static int num(Map<String,JTextField> f,String k){return Integer.parseInt(val(f,k));}
     private static void put(Map<String,JTextField> f,String k,Object v){f.get(k).setText(v==null?"":String.valueOf(v));}
     private static int integer(JSpinner s,int empty){return ((Number)s.getValue()).intValue()==empty?empty:((Number)s.getValue()).intValue();}
     static <T> ListCellRenderer<T> enumRenderer(Function<T,String> label){return (list,value,index,selected,focus)->{JLabel cell=(JLabel)new DefaultListCellRenderer().getListCellRendererComponent(list,value,index,selected,focus);if(value!=null)cell.setText(label.apply(value));return cell;};}
-    private static String countryName(Integer id){Country country=id==null?null:Country.fromId(id);return country==null?"País desconhecido":country.getName();}
+    static String countryName(Integer id){Country country=id==null?null:Country.fromId(id);return country==null?"País desconhecido":country.getName();}
     static DocumentListener change(Runnable r){return new DocumentListener(){public void insertUpdate(DocumentEvent e){r.run();}public void removeUpdate(DocumentEvent e){r.run();}public void changedUpdate(DocumentEvent e){r.run();}};}
+    private record CalendarRoundKey(String eventKey, LocalDate date) {}
     private record CalendarCompetitionFilter(String competitionKey,String label) { @Override public String toString(){return label;} }
 }

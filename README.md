@@ -20,7 +20,7 @@ Principais objetivos do projeto:
 
 Baixe a versão mais recente do editor. [Última release](https://github.com/leonifrazao/brasfoot-save-editor/releases/latest)
 
-- `brasfoot-save-editor-windows.zip` é o pacote recomendado para Windows. Inclui Java 17. Extraia o ZIP e execute `brasfoot-save-editor.exe`.
+- `brasfoot-save-editor-windows.zip` é o pacote recomendado para Windows. Inclui um runtime compacto Java 17 x64 para o editor e a conexão com processos de 64 bits, além do runtime de conexão Java 8 x86 para processos de 32 bits. Extraia o ZIP e execute `brasfoot-save-editor.exe`.
 - `brasfoot-save-editor.jar` é a versão multiplataforma. Requer Java 17 e pode ser executada com `java -jar brasfoot-save-editor.jar`.
 
 Para obter as alterações mais recentes da `master`, abra uma execução bem-sucedida da CI e baixe o artefato `brasfoot-save-editor`. Ele contém o JAR e o ZIP para Windows com Java 17. [Execuções da CI na master](https://github.com/leonifrazao/brasfoot-save-editor/actions/workflows/ci.yml?query=branch%3Amaster)
@@ -72,9 +72,29 @@ O editor nao inclui arquivos do Brasfoot. Ao abrir o programa, clique em `Seleci
 
 O envelope do save e detectado automaticamente: saves antigos sem compressao continuam aceitos, e saves do Brasfoot 2026 (GZIP) mantem a compressao e recebem uma copia do arquivo `.info` associado quando ele existir.
 
+Se a leitura do `.s22` falhar e houver um `.sbck` do Brasfoot ao lado, o editor oferece abrir uma cópia recuperada. A sessão usa o novo `.s22` e preserva o arquivo selecionado e o backup.
+
 **Aplicar alterações** atualiza a sessão em memória. Use **Desfazer** e **Refazer** na barra superior para percorrer o histórico da sessão. **Recarregar save** relê o arquivo aberto e pede confirmação quando houver alterações pendentes.
 
 **Salvar…** abre a revisão das mudanças. Ao criar uma cópia, o nome segue o padrão `brasfoot-save-<uuid>` e mantém a extensão original quando ela existir. Ao substituir o arquivo aberto, o editor cria um backup do save anterior na pasta `backups/` ao lado do original.
+
+## Leitura ao vivo da JVM
+
+Ao iniciar o programa, escolha **Normal** para abrir um `.s22` ou **Live Editor** para trabalhar com a carreira aberta no Brasfoot. No modo Live, escolha o processo `javaw.exe` e clique em **Conectar**. A captura abre nas mesmas abas de Times, Jogadores, Técnicos, Transferências, Ligas, Países e Calendário.
+
+No modo Live, **Aplicar e salvar** atualiza o arquivo da carreira carregada e guarda a versão anterior em `sav/backups`. Edições de força, energia e habilidades de jogadores entram direto na carreira aberta. A revisão já indica **Recarregar e salvar** quando o lote precisa de recarga. Se a carreira avançar depois da captura, reconecte ao jogo antes de aplicar. O ZIP do Windows inclui os runtimes de conexão, selecionados pela arquitetura do processo.
+
+A força dos jogadores aceita inteiros de 1 a 2.147.483.647. Na aba Jogadores do modo Live, **Congelar força atual** restaura o valor escolhido sempre que ele mudar durante a sessão. Uma edição de força aplicada nesse jogador passa a ser o novo valor congelado. **Descongelar** libera a evolução normal. O congelamento termina ao recarregar ou trocar a carreira no Brasfoot.
+
+O adaptador `JvmLiveGameAdapter` implementa `LiveGamePort`. O agente captura o estado da JVM, e o editor o carrega no mesmo fluxo de edição usado pelos saves locais.
+
+```java
+var snapshot = liveGamePort.read(Path.of("C:/caminho/do/jdk"), pid, "identificador-do-clube");
+```
+
+Informe o PID da JVM do Brasfoot e um JDK com a API Attach da mesma plataforma e arquitetura do processo. Para um Brasfoot com Java 8 de 32 bits no Windows, use um JDK Windows de 32 bits. O agente é compilado para Java 8 pelo Maven. Quando há um único clube controlado por humano, passe `null` para selecioná-lo. Também é possível passar o nome exato ou o identificador do clube.
+
+A leitura usa os campos mapeados do Brasfoot 22/23 e do Real Brasfoot 2026. Uma JVM com outro layout recebe um diagnóstico de incompatibilidade. O teste `JvmLiveGameAdapterTest` usa um processo Java separado com uma carreira sintética e funciona sem arquivos do jogo.
 
 ## Arquitetura
 
@@ -249,9 +269,29 @@ O valor, a data no histórico, o novo salário e o fim do contrato são opcionai
 
 Em **Técnicos**, pesquise por nome ou clube atual e escolha o destino. Se houver um técnico de computador no destino, ele pode assumir o clube de origem. Se o técnico transferido estava sem clube, o técnico substituído fica disponível. Clubes de outros técnicos humanos ficam protegidos. Os seletores de busca abrem a lista de resultados enquanto você digita.
 
+Em **Mercado da IA…**, configure o bloqueio de compras e empréstimos entre clubes controlados pelo computador.
+
 ### Ligas
 
 Lista as ligas encontradas no save e permite carregar a tabela de uma liga especifica. A edicao da linha recalcula `jogos` como `vitorias + empates + derrotas` para preservar coerencia basica da tabela.
+
+Em **Regulamento**, edite o nome do campeonato e da divisão, o total de vagas de acesso e rebaixamento, as vagas de acesso por mata-mata e os rebaixamentos diretos. As vagas de acesso de uma divisão correspondem ao total de rebaixados da divisão de cima. O editor valida os formatos que promovem clubes em blocos e preserva as vagas dos mata-matas já sorteados. As vagas diretas compatíveis podem ser ajustadas até a virada da temporada.
+
+Use **Premiações…** para ver o valor padrão e o atual de cada posição final e definir um valor personalizado. Em **Estaduais**, também estão disponíveis as premiações do mata-mata e a edição do nome da competição.
+
+Em **Participantes…**, prepare as divisões nacionais do país para a próxima temporada. Escolha clubes e seus destinos, inclusive clubes fora das divisões, e defina a quantidade de vagas nos formatos de pontos corridos compatíveis com as datas do calendário. O jogo calcula os acessos e rebaixamentos, o editor aplica os ajustes na virada e o motor monta as partidas. A tela mostra a quantidade de rodadas prevista quando você altera o número de clubes.
+
+Em **Participantes… → Editar fórmula…**, configure pontos corridos ou grupos iguais, com ou sem mata-mata. Quando houver eliminatórias, escolha a classificação geral, as vagas por grupo ou os melhores terceiros nos formatos compatíveis. As fases aceitam jogo único ou ida e volta e, a partir das semifinais, é possível disputar o terceiro lugar. A tela mostra os turnos que o motor oferece, quantas datas a fórmula precisa e a quantidade disponível. Por exemplo, 50 clubes podem jogar em cinco grupos de dez e classificar os 16 primeiros da tabela geral para o mata-mata. O mata-mata direto continua na aba **Copas**.
+
+### Copas
+
+Escolha uma copa para editar o nome gravado no save ou abrir **Premiações e formato…**. Cada fase exibe o valor padrão e o valor atual quando o formato do jogo permite identificar o pagamento. O editor identifica a fase pelo número de clubes na chave. Em copas nacionais, a opção de final em jogo único vale para finais que o Brasfoot ainda vai sortear.
+
+Em **Participantes…**, inclua ou exclua clubes a partir do sorteio da próxima temporada. As copas nacionais de chave padrão aceitam os tamanhos compatíveis com o jogo. O formato especial da Copa do Brasil conserva suas 92 vagas e as 12 entradas diretas que o Brasfoot escolhe para a terceira fase.
+
+O modo **Normal** mostra os valores-base da edição selecionada e pode preparar regras para a carreira `.s22`. O **Live** consulta a instalação em execução, incluindo os ajustes de premiação do Real Brasfoot, e ativa as mudanças no jogo. O perfil fica na pasta `.brasfoot-editor` ao lado do save. Ele é restaurado quando o Live Editor se conecta à mesma carreira.
+
+Em **Participantes…**, clique em **Aplicar** e depois em **Salvar… → Salvar plano** na janela principal. O plano vale para o ano indicado na tela. Conecte o Live Editor antes de avançar para a próxima temporada se tiver preparado o plano no modo Normal. A temporada em andamento conserva seus clubes, partidas e resultados.
 
 ### Paises
 
@@ -268,7 +308,9 @@ Filtre por competição, selecione uma rodada futura ou fase compatível e escol
 - `scripts/build.sh` e `scripts/build.bat`: compilam `jar`, `exe`, `exe-debug` ou `both`; sem argumento, mostram um menu de selecao.
 - `scripts/build-windows-bundle.sh` e `scripts/build-windows-bundle.bat`: geram o bundle Windows com runtime Java embutido.
 
-Para compilar, execute `scripts/build.sh` no Linux ou `scripts\\build.bat` no Windows. Escolha `jar`, `exe`, `exe-debug` ou `both` no menu, ou passe a opcao como argumento. `exe` e `both` geram `target/brasfoot-save-editor-windows.zip` com o EXE e runtime Java 17, sem JAR separado nem BAT. `exe-debug` gera `target/brasfoot-save-editor-windows-debug.zip`, que inclui tambem o JAR da aplicacao e `run-debug.bat`. O JAR funciona no Linux e no Windows com Java 17.
+Para compilar, execute `scripts/build.sh` no Linux ou `scripts\\build.bat` no Windows. Escolha `jar`, `exe`, `exe-debug` ou `both` no menu, ou passe a opção como argumento. `exe` e `both` geram `target/brasfoot-save-editor-windows.zip` com o EXE e os runtimes em `runtime/` e `attach-jdk-x86/`. `exe-debug` gera `target/brasfoot-save-editor-windows-debug.zip`, que inclui também o JAR da aplicação e `run-debug.bat`. O JAR funciona no Linux e no Windows com Java 17.
+
+O empacotamento baixa os JDKs do Amazon Corretto, confere o SHA-256 e usa o `jlink` do JDK 17 de build para gerar o runtime Windows com a API Attach. O Java 8 x86 é distribuído como JRE com `tools.jar` e a biblioteca nativa de conexão. [jlink](https://docs.oracle.com/en/java/javase/17/docs/specs/man/jlink.html) · [Corretto 17 x64](https://docs.aws.amazon.com/corretto/latest/corretto-17-ug/downloads-list.html) · [Corretto 8 x86](https://docs.aws.amazon.com/corretto/latest/corretto-8-ug/downloads-list.html)
 
 O mapeamento de campos e uma parte sensivel do projeto porque o Brasfoot usa classes e atributos obfuscados. Por isso, novos campos devem ser confirmados com evidencia antes de serem expostos na UI.
 

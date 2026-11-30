@@ -48,12 +48,12 @@ if errorlevel 1 exit /b %errorlevel%
 echo Build concluido:
 if /I "%CHOICE%"=="jar" echo   %ROOT_DIR%\target\%APP_NAME%.jar
 if /I "%CHOICE%"=="exe" echo   %ROOT_DIR%\target\%APP_NAME%.exe ^(Windows^)
-if /I "%CHOICE%"=="exe" echo   %ROOT_DIR%\target\%APP_NAME%-windows.zip ^(EXE + Java 17; sem JAR/BAT^)
-if /I "%CHOICE%"=="exe-debug" echo   %ROOT_DIR%\target\%APP_NAME%-windows-debug.zip ^(EXE + Java 17 + JAR + BAT^)
+if /I "%CHOICE%"=="exe" echo   %ROOT_DIR%\target\%APP_NAME%-windows.zip ^(EXE + Java 17 x64 + Java 8 x86 Attach^)
+if /I "%CHOICE%"=="exe-debug" echo   %ROOT_DIR%\target\%APP_NAME%-windows-debug.zip ^(EXE + Java 17 x64 + Java 8 x86 Attach + JAR + BAT^)
 if /I "%CHOICE%"=="both" echo   %ROOT_DIR%\target\%APP_NAME%.jar
 if /I "%CHOICE%"=="both" echo   %ROOT_DIR%\target\%APP_NAME%.exe ^(Windows^)
-if /I "%CHOICE%"=="both" echo   %ROOT_DIR%\target\%APP_NAME%-windows.zip ^(EXE + Java 17; sem JAR/BAT^)
-echo O ZIP inclui Java 17 para executar sem instalacao separada.
+if /I "%CHOICE%"=="both" echo   %ROOT_DIR%\target\%APP_NAME%-windows.zip ^(EXE + Java 17 x64 + Java 8 x86 Attach^)
+echo O ZIP inclui os runtimes para executar e conectar sem instalacao separada.
 exit /b 0
 
 :usage

@@ -5,6 +5,7 @@ import br.com.saveeditor.brasfoot.application.ports.out.WriteSavePort;
 import br.com.saveeditor.brasfoot.domain.NavegacaoState;
 import br.com.saveeditor.brasfoot.service.SaveFileService;
 import br.com.saveeditor.brasfoot.domain.SaveContext;
+import br.com.saveeditor.brasfoot.domain.exceptions.UnreadableSaveException;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -28,7 +29,7 @@ public class KryoSaveAdapter implements LoadSavePort, WriteSavePort {
                 throw new IllegalStateException("Classes do Brasfoot nao foram carregadas. Selecione o .exe ou .jar do Brasfoot antes de abrir o save.", e);
             }
 
-            throw new IllegalArgumentException("Invalid save file payload: " + getRootCauseMessage(e), e);
+            throw new UnreadableSaveException("Invalid save file payload: " + getRootCauseMessage(e), e);
         }
     }
 

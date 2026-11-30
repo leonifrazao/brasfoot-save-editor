@@ -1,6 +1,8 @@
 package br.com.saveeditor.brasfoot.presentation.view;
 
 import br.com.saveeditor.brasfoot.application.shared.SaveEdit;
+import br.com.saveeditor.brasfoot.domain.LeagueRules;
+import br.com.saveeditor.brasfoot.domain.CareerRuleCompetition;
 import br.com.saveeditor.brasfoot.presentation.model.LeagueRow;
 import br.com.saveeditor.brasfoot.presentation.model.LeagueTableRow;
 import br.com.saveeditor.brasfoot.presentation.model.CountryRow;
@@ -21,6 +23,8 @@ public interface BrasfootDesktopView {
 
     void showSaveWritten(Path outputPath);
 
+    boolean confirmGameBackup(Path savePath, Path backupPath);
+
     void showTeams(List<TeamRow> teams);
 
     void showPlayers(int teamId, List<PlayerRow> players);
@@ -29,7 +33,11 @@ public interface BrasfootDesktopView {
 
     void showLeagues(List<LeagueRow> leagues);
 
+    void showRuleCompetitions(List<CareerRuleCompetition> competitions);
+
     void showLeagueTable(String leagueId, List<LeagueTableRow> table);
+
+    void showLeagueRules(String leagueId, LeagueRules rules);
 
     void showCountries(List<CountryRow> countries);
 

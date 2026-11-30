@@ -72,16 +72,16 @@ case "$choice" in
   jar) echo "  $ROOT_DIR/target/${APP_NAME}.jar" ;;
   exe)
     echo "  $ROOT_DIR/target/${APP_NAME}.exe (Windows)"
-    echo "  $ROOT_DIR/target/${APP_NAME}-windows.zip (EXE + Java 17; sem JAR/BAT)"
+    echo "  $ROOT_DIR/target/${APP_NAME}-windows.zip (EXE + Java 17 x64 + Java 8 x86 Attach)"
     ;;
   exe-debug)
     echo "  $ROOT_DIR/target/${APP_NAME}.exe (Windows)"
-    echo "  $ROOT_DIR/target/${APP_NAME}-windows-debug.zip (EXE + Java 17 + JAR + BAT)"
+    echo "  $ROOT_DIR/target/${APP_NAME}-windows-debug.zip (EXE + Java 17 x64 + Java 8 x86 Attach + JAR + BAT)"
     ;;
   both)
     echo "  $ROOT_DIR/target/${APP_NAME}.jar"
     echo "  $ROOT_DIR/target/${APP_NAME}.exe (Windows)"
-    echo "  $ROOT_DIR/target/${APP_NAME}-windows.zip (EXE + Java 17; sem JAR/BAT)"
+    echo "  $ROOT_DIR/target/${APP_NAME}-windows.zip (EXE + Java 17 x64 + Java 8 x86 Attach)"
     ;;
 esac
 echo "The executable needs Java 17, unless distributed with the runtime bundle."

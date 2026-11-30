@@ -1,10 +1,17 @@
 package br.com.saveeditor.brasfoot.application.services;
 
 import br.com.saveeditor.brasfoot.application.ports.out.SessionStatePort;
+import br.com.saveeditor.brasfoot.domain.CareerRuleCompetition;
+import br.com.saveeditor.brasfoot.domain.CompetitionParticipants;
+import br.com.saveeditor.brasfoot.domain.PrizeDefault;
 import br.com.saveeditor.brasfoot.domain.Session;
 import br.com.saveeditor.brasfoot.domain.enums.Country;
 import br.com.saveeditor.brasfoot.presentation.model.CalendarRoundRow;
 import br.com.saveeditor.brasfoot.util.ReflectionUtils;
+import br.com.saveeditor.brasfoot.util.CareerPrizeDefaults;
+import br.com.saveeditor.brasfoot.util.CompetitionIdentity;
+import br.com.saveeditor.brasfoot.util.SeasonCompetitionParticipants;
+import br.com.saveeditor.brasfoot.util.SeasonCompetitionPlan;
 import org.springframework.stereotype.Service;
 
 import java.lang.reflect.Method;
@@ -49,6 +56,123 @@ public class CalendarManagementService {
 
     public LocalDate getCurrentDate(UUID sessionId) {
         return currentDate(sessionResolver.loadRequired(sessionId).getContext().getState().getObjetoRaiz());
+    }
+
+    public List<CareerRuleCompetition> getRuleCompetitions(UUID sessionId) {
+        Object root = sessionResolver.loadRequired(sessionId).getContext().getState().getObjetoRaiz();
+        return CompetitionIdentity.catalog(root).entrySet().stream().map(entry -> ruleCompetition(entry.getKey(), entry.getValue()))
+                .sorted(Comparator.comparing(CareerRuleCompetition::name, String.CASE_INSENSITIVE_ORDER)).toList();
+    }
+
+    public CompetitionParticipants getParticipants(UUID sessionId, String competitionId) {
+        Object root = sessionResolver.loadRequired(sessionId).getContext().getState().getObjetoRaiz();
+        Object competition = participantCompetition(root, competitionId);
+        Object country = SeasonCompetitionParticipants.country(competition);
+        int year = SeasonCompetitionParticipants.year(root) + 1;
+        if (CompetitionIdentity.number(competition, "b") == NATIONAL_CUP_KIND) {
+            List<Object> entered = SeasonCompetitionParticipants.cupEntrants(competition);
+            List<?> seeds = SeasonCompetitionParticipants.specialCup(competition) ? SeasonCompetitionParticipants.cupSeeds(competition) : List.of();
+            List<Integer> sizes = SeasonCompetitionParticipants.cupSizes(root, competition);
+            if (sizes.isEmpty()) throw new IllegalArgumentException("A chave desta copa ainda não está disponível para edição.");
+            var division = new CompetitionParticipants.Division(0, competitionName(competition), entered.size(), sizes);
+            var clubs = SeasonCompetitionParticipants.cupCandidates(root, country).stream().map(club -> participant(club,
+                    CompetitionIdentity.number(club, "getDivisao"), entered.contains(club), seeds.contains(club))).toList();
+            return new CompetitionParticipants(competitionId, SeasonCompetitionParticipants.cupKey(competition), competitionName(competition),
+                    year, true, 0, List.of(division), clubs);
+        }
+
+        List<CompetitionParticipants.Division> divisions = new ArrayList<>();
+        List<CompetitionParticipants.Club> clubs = new ArrayList<>();
+        for (Object division : SeasonCompetitionParticipants.divisions(country)) {
+            int level = CompetitionIdentity.number(division, "ip");
+            if (!SeasonCompetitionParticipants.leagueEditable(root, country, division)) continue;
+            List<?> participants = SeasonCompetitionParticipants.leagueClubs(CompetitionIdentity.call(division, "yi"));
+            int formatDates = SeasonCompetitionParticipants.leagueFormatEditable(root, country, division)
+                    ? SeasonCompetitionParticipants.leagueFormatDates(root, country, division, true) : -1;
+            divisions.add(new CompetitionParticipants.Division(level, competitionName(division), participants.size(),
+                    SeasonCompetitionParticipants.leagueSizes(root, country, division, true), formatDates));
+            for (Object club : participants) clubs.add(participant(club, level, true, SeasonCompetitionParticipants.human(club)));
+        }
+        int selected = CompetitionIdentity.number(competition, "ip");
+        if (divisions.stream().noneMatch(division -> division.id() == selected)) {
+            throw new IllegalArgumentException("O jogo seleciona os clubes desta divisão em um sorteio próprio.");
+        }
+        for (Object club : SeasonCompetitionParticipants.outsideLeague(country)) clubs.add(participant(club, 0, false, SeasonCompetitionParticipants.human(club)));
+        return new CompetitionParticipants(competitionId, SeasonCompetitionParticipants.leagueKey(country), competitionName(competition),
+                year, false, selected, List.copyOf(divisions), List.copyOf(clubs));
+    }
+
+    public void validateParticipants(UUID sessionId, String competitionId, SeasonCompetitionPlan plan) {
+        if (plan.empty()) return;
+        Object root = sessionResolver.loadRequired(sessionId).getContext().getState().getObjetoRaiz();
+        Object competition = participantCompetition(root, competitionId);
+        Object country = SeasonCompetitionParticipants.country(competition);
+        if (plan.year() != SeasonCompetitionParticipants.year(root) + 1) throw new IllegalArgumentException("A temporada da carreira mudou.");
+        if (CompetitionIdentity.number(competition, "b") == NATIONAL_CUP_KIND) {
+            var current = SeasonCompetitionParticipants.cupEntrants(competition);
+            List<?> candidates = current.isEmpty() ? SeasonCompetitionParticipants.cupCandidates(root, country) : current;
+            SeasonCompetitionParticipants.prepareCup(root, competition, candidates, SeasonCompetitionParticipants.specialCup(competition),
+                    SeasonCompetitionParticipants.cupLegs(country), plan, true);
+        } else {
+            SeasonCompetitionParticipants.prepareLeagues(root, country, plan, true);
+        }
+    }
+
+    private Object participantCompetition(Object root, String competitionId) {
+        Object competition = CompetitionIdentity.catalog(root).get(competitionId);
+        Object country = SeasonCompetitionParticipants.country(competition);
+        int kind = CompetitionIdentity.number(competition, "b");
+        if (country != null && (kind == 1 || kind == NATIONAL_CUP_KIND)
+                && CompetitionIdentity.call(root, "N") instanceof List<?> active && active.contains(country)) return competition;
+        throw new IllegalArgumentException("Selecione uma liga ou copa nacional de um país ativo na carreira.");
+    }
+
+    private CompetitionParticipants.Club participant(Object club, int level, boolean entered, boolean protectedClub) {
+        return new CompetitionParticipants.Club(SeasonCompetitionParticipants.id(club), optionalString(club, "getNome"),
+                level, entered, protectedClub);
+    }
+
+    public Map<String, PrizeDefault> getDefaultPrizes(UUID sessionId, String competitionId) {
+        Object root = sessionResolver.loadRequired(sessionId).getContext().getState().getObjetoRaiz();
+        try {
+            return PrizeDefault.fromSchedule(CareerPrizeDefaults.read(root, competitionId, false));
+        } catch (ReflectiveOperationException | LinkageError error) {
+            throw new IllegalStateException("Não foi possível consultar a tabela de premiações desta edição.", error);
+        }
+    }
+
+    private CareerRuleCompetition ruleCompetition(String key, Object competition) {
+        String name = competitionName(competition);
+        String country = nationalCupCountry(competition);
+        if (country != null && !name.toLowerCase(java.util.Locale.ROOT).contains(country.toLowerCase(java.util.Locale.ROOT))) {
+            name += " · " + country;
+        }
+        int kind = CompetitionIdentity.number(competition, "b");
+        return new CareerRuleCompetition(key, name, optionalString(competition, "getNome"), kind,
+                kind == 1 || kind == 3 ? CareerPrizeDefaults.tablePositions(competition) : 0);
+    }
+
+    public String renameCup(UUID sessionId, String competitionId, String name) {
+        String updated = name == null ? "" : name.strip();
+        if (updated.isEmpty()) throw new IllegalArgumentException("Informe o nome da competição.");
+        Session session = sessionResolver.loadRequired(sessionId);
+        Object root = session.getContext().getState().getObjetoRaiz();
+        Object competition = CompetitionIdentity.catalog(root).get(competitionId);
+        if (competition == null || CompetitionIdentity.number(competition, "b") == 1) {
+            throw new IllegalArgumentException("Selecione uma copa ou um estadual. O nome das ligas nacionais é editado em Regulamento.");
+        }
+        String previous = competitionName(competition);
+        try {
+            Method setter = competition.getClass().getMethod("setNome", String.class);
+            setter.invoke(competition, updated);
+            if (!updated.equals(competitionName(competition))) {
+                throw new IllegalArgumentException("Esta competição calcula o nome a partir do formato do jogo.");
+            }
+            sessionStatePort.save(session);
+            return previous;
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Não foi possível editar o nome desta competição.", error);
+        }
     }
 
     public List<CalendarRoundRow> getUpcomingRounds(UUID sessionId) {
@@ -168,7 +292,8 @@ public class CalendarManagementService {
                 Object stage = call(match, "ht");
                 if (competition == null || stage == null) continue;
                 KnockoutLeg knockoutLeg = null;
-                if (isKnockoutStage(stage) && CUP_CATEGORIES.contains(((Number) call(competition, "b")).intValue())) {
+                if (isKnockoutStage(stage) && (CUP_CATEGORIES.contains(CompetitionIdentity.number(competition, "b"))
+                        || isLeagueFinals(stage, competition))) {
                     knockoutLeg = knockoutStages.computeIfAbsent(stage, this::indexKnockoutStage).get(match);
                     if (knockoutLeg == null || knockoutLeg.dayIndex() != dayIndex) continue;
                 } else if (!POINTS_STAGE_CLASS.equals(stage.getClass().getName())) {
@@ -201,6 +326,11 @@ public class CalendarManagementService {
         return KNOCKOUT_STAGE_CLASS.equals(type) || CONTINENTAL_PRELIMINARY_STAGE_CLASS.equals(type);
     }
 
+    private boolean isLeagueFinals(Object stage, Object competition) {
+        return CompetitionIdentity.number(competition, "b") == 1
+                && CompetitionIdentity.call(CompetitionIdentity.call(competition, "yi"), "yY") == stage;
+    }
+
     private Map<Object, KnockoutLeg> indexKnockoutStage(Object stage) {
         Map<Object, KnockoutLeg> byMatch = new IdentityHashMap<>();
         int stageCode = ((Number) call(stage, "zf")).intValue();
@@ -211,7 +341,8 @@ public class CalendarManagementService {
             try {
                 List<Object> days = list(ReflectionUtils.getFieldValue(round, KNOCKOUT_ROUND_DAY_INDICES));
                 int category = ((Number) ReflectionUtils.getFieldValue(round, KNOCKOUT_ROUND_CATEGORY)).intValue();
-                if (!CUP_CATEGORIES.contains(category)) continue;
+                if (!CUP_CATEGORIES.contains(category)
+                        && (category != 1 || !isLeagueFinals(stage, CompetitionIdentity.call(stage, "yT")))) continue;
                 int format = ((Number) call(round, "ze")).intValue();
                 int participants = ((Number) call(round, "zU")).intValue();
                 int number = ((Number) call(round, "lU")).intValue() + 1;

@@ -96,7 +96,8 @@ class DomainValidationTest {
     void setOverallWithInvalidValueThrowsException() {
         Player player = new Player(1, "Player", 25, 80, 2, 50, 75);
         assertThrows(IllegalArgumentException.class, () -> player.setOverall(0));
-        assertThrows(IllegalArgumentException.class, () -> player.setOverall(101));
+        assertDoesNotThrow(() -> player.setOverall(Integer.MAX_VALUE));
+        assertEquals(Integer.MAX_VALUE, player.getOverall());
     }
 
     @Test

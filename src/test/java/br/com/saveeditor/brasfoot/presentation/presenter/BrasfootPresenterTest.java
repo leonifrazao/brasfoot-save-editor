@@ -8,12 +8,14 @@ import br.com.saveeditor.brasfoot.domain.Player;
 import br.com.saveeditor.brasfoot.domain.Team;
 import br.com.saveeditor.brasfoot.domain.enums.Country;
 import br.com.saveeditor.brasfoot.domain.enums.TeamReputation;
+import br.com.saveeditor.brasfoot.domain.exceptions.UnreadableSaveException;
 import br.com.saveeditor.brasfoot.presentation.view.BrasfootDesktopView;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -26,11 +28,11 @@ class BrasfootPresenterTest {
     private final ManagerManagementService managers = mock(ManagerManagementService.class);
     private final PlayerManagementService players = mock(PlayerManagementService.class);
     private final BrasfootDesktopView view = mock(BrasfootDesktopView.class);
+    private final SessionService sessions = mock(SessionService.class);
     private BrasfootPresenter presenter;
 
     @BeforeEach
     void openSave() {
-        SessionService sessions = mock(SessionService.class);
         Path save = Path.of("fixture.s22");
         when(sessions.open(save)).thenReturn(sessionId.toString());
         when(sessions.applyEdit(eq(sessionId), any())).thenAnswer(call -> call.<Supplier<SaveEdit>>getArgument(1).get());
@@ -39,6 +41,38 @@ class BrasfootPresenterTest {
                 mock(CountryManagementService.class), mock(CalendarManagementService.class), null);
         presenter.attach(view);
         presenter.openSave(save);
+    }
+
+    @Test
+    void offersTheGameBackupAndOpensTheRecoveredCopyWhenAccepted() {
+        Path save = Path.of("broken.s22").toAbsolutePath();
+        Path backup = save.resolveSibling("broken.sbck");
+        Path recovered = save.resolveSibling("broken-recuperado.s22");
+        UUID recoveredId = UUID.randomUUID();
+        when(sessions.open(save)).thenThrow(new UnreadableSaveException("unreadable", null));
+        when(sessions.findGameBackup(save)).thenReturn(Optional.of(backup));
+        when(view.confirmGameBackup(save, backup)).thenReturn(true);
+        when(sessions.openBackupCopy(backup)).thenReturn(recoveredId.toString());
+        when(sessions.currentSavePath(recoveredId)).thenReturn(recovered);
+
+        presenter.openSave(save);
+
+        verify(view).confirmGameBackup(save, backup);
+        verify(view).showSessionOpened(recoveredId.toString(), recovered);
+        verify(view, never()).showError(anyString(), anyString());
+    }
+
+    @Test
+    void leavesTheBackupUntouchedWhenRecoveryIsDeclined() {
+        Path save = Path.of("broken.s22").toAbsolutePath();
+        Path backup = save.resolveSibling("broken.sbck");
+        when(sessions.open(save)).thenThrow(new UnreadableSaveException("unreadable", null));
+        when(sessions.findGameBackup(save)).thenReturn(Optional.of(backup));
+
+        presenter.openSave(save);
+
+        verify(view).confirmGameBackup(save, backup);
+        verify(sessions, never()).openBackupCopy(any());
     }
 
     @Test
